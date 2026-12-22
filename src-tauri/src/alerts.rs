@@ -281,6 +281,25 @@ fn condition_met(rule: &AlertRule, current: &Value) -> bool {
 
 const NOT_AVAILABLE: &str = "nicht verfügbar";
 
+/// Erst wenn sich ein Zahlenwert deutlich erholt hat (10 % der Grenze), darf die
+/// Warnung wieder melden. So bleibt ein pendelnder Wert still.
+fn recovered(rule: &AlertRule, current: &Value) -> bool {
+    let (Some(now), Some(limit)) = (current.as_f64(), parse_number(&rule.value)) else {
+        return true;
+    };
+    let margin = limit.abs() * 0.1;
+    // Prozentwerte enden bei 100.
+    let percent = crate::sensors::SENSORS
+        .iter()
+        .any(|s| s.key == rule.sensor_key && s.unit == Some("%"));
+    match rule.condition.as_str() {
+        "below" if percent => now >= (limit + margin).min(100.0),
+        "below" => now >= limit + margin,
+        "above" => now <= limit - margin,
+        _ => true,
+    }
+}
+
 fn spoken_value(key: &str, values: &HashMap<String, Value>) -> String {
     let unit = crate::sensors::SENSORS
         .iter()
@@ -439,7 +458,9 @@ impl AlertEngine {
             };
             let state = self.states.entry(rule.id.clone()).or_default();
             if !condition_met(rule, current) {
-                state.active = false;
+                if recovered(rule, current) {
+                    state.active = false;
+                }
                 continue;
             }
             let paused = state
@@ -825,6 +846,31 @@ mod tests {
                 "Leben unter 20, aktuell nicht verfügbar"
             );
         }
+    }
+
+    #[test]
+    fn hovering_value_stays_silent_until_it_clearly_recovers() {
+        let rules = [rule("server_fps", "below", "20", "Frames niedrig")];
+        let mut engine = AlertEngine::default();
+        let start = Instant::now();
+        let mut said = |fps: f64, minute: u64| {
+            let now = start + Duration::from_secs(60 * minute);
+            engine.evaluate(&rules, &values("server_fps", json!(fps)), now).len()
+        };
+        assert_eq!(said(19.0, 0), 1);
+        assert_eq!(said(21.0, 1), 0);
+        assert_eq!(said(19.0, 2), 0);
+        assert_eq!(said(23.0, 3), 0);
+        assert_eq!(said(19.0, 4), 1);
+    }
+
+    #[test]
+    fn recovery_works_upwards_and_stops_at_full_percent() {
+        let ping = rule("ping", "above", "100", "x");
+        assert!(!recovered(&ping, &json!(95.0)));
+        assert!(recovered(&ping, &json!(90.0)));
+        let health = rule("health", "below", "95", "x");
+        assert!(recovered(&health, &json!(100.0)));
     }
 
     #[test]

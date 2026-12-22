@@ -82,16 +82,16 @@ const unitOf = (key: string) => sensors.find((s) => s.key === key)?.unit ?? "";
 // In der Ansage steht nur, was auch gesprochen wird: von den Einheiten allein Zeiten.
 const spokenUnit = (key: string) => (unitOf(key) === "s" ? "s" : "");
 
-function formatValue(key: string, raw: unknown): string {
+function formatValue(key: string, raw: unknown, unit = unitOf(key)): string {
   if (raw === undefined || raw === null || raw === "") return "—";
   if (typeof raw === "boolean") return raw ? "an" : "aus";
-  return `${String(raw).replace(".", ",")} ${unitOf(key)}`.trim();
+  return `${String(raw).replace(".", ",")} ${unit}`.trim();
 }
 
 function updateValueCells() {
   document.querySelectorAll<HTMLElement>("[data-alert-sensor]").forEach((el) => {
     const key = el.dataset.alertSensor!;
-    el.textContent = formatValue(key, liveValues[key]);
+    el.textContent = formatValue(key, liveValues[key], "spoken" in el.dataset ? spokenUnit(key) : unitOf(key));
   });
 }
 
@@ -278,7 +278,8 @@ function partsEditor(rule: AlertRule, limit: () => HTMLElement | null) {
           minutes.classList.toggle("hidden", !seconds);
           if (!seconds) part.kind = "sensor";
           current.dataset.alertSensor = part.value;
-          current.textContent = formatValue(part.value, liveValues[part.value]);
+          current.dataset.spoken = "";
+          current.textContent = formatValue(part.value, liveValues[part.value], spokenUnit(part.value));
         };
         show();
         const picker = sensorPicker(
@@ -319,7 +320,11 @@ function partsEditor(rule: AlertRule, limit: () => HTMLElement | null) {
   return { box, render };
 }
 
-// Sensorwarnungen bringen Textfeld und bei Zahlenwerten das Grenzfeld gleich mit.
+// Bei Werten, die normal bei 100 % stehen, wird die Grenze gesprochen. Alle anderen
+// (FPS, Ping, Temperatur …) sagen den aktuellen Wert, die Grenze steht dann oben.
+const speaksLimit = (key: string) => FULL_BY_DEFAULT.includes(key);
+
+// Sensorwarnungen bringen Textfeld und bei Zahlenwerten Grenze oder Sensor gleich mit.
 function defaultParts(rule: AlertRule, before: string) {
   const key = isEvent(rule.sensor_key) ? "" : rule.sensor_key;
   rule.parts = rule.parts.filter((p) => p.kind !== "limit" && (p.kind === "text" || p.value !== before));
@@ -328,7 +333,9 @@ function defaultParts(rule: AlertRule, before: string) {
   rule.parts = rule.parts.filter((p) => p.kind === "text" || p.value);
   if (!rule.parts.some((p) => p.kind === "text")) rule.parts.unshift({ kind: "text", value: "" });
   // Werte mit fester Auswahl (z. B. Ruhig/Alarm) behalten die Auswahl in der Bedingung.
-  if (!sensors.find((s) => s.key === key)?.options?.length) rule.parts.push({ kind: "limit", value: key });
+  if (!sensors.find((s) => s.key === key)?.options?.length) {
+    rule.parts.push({ kind: speaksLimit(key) ? "limit" : "sensor", value: key });
+  }
 }
 
 const QUANTUM_END = "event:quantum_end";
@@ -344,6 +351,15 @@ function addMissingLimits(): boolean {
     const sensor = sensors.find((s) => s.key === rule.sensor_key);
     if (!sensor || isEvent(sensor.key) || sensor.options?.length) continue;
     if (rule.condition !== "below" && rule.condition !== "above") continue;
+    if (!speaksLimit(sensor.key)) {
+      // Schon mit Grenze in der Ansage gebaut: Dort steht jetzt der aktuelle Wert.
+      const at = rule.parts.findIndex((p) => p.kind === "limit");
+      if (at < 0) continue;
+      const has = rule.parts.some((p) => p.kind === "sensor" && p.value === sensor.key);
+      rule.parts.splice(at, 1, ...(has ? [] : [{ kind: "sensor", value: sensor.key } as Part]));
+      changed = true;
+      continue;
+    }
     if (rule.parts.some((p) => p.kind === "limit")) continue;
     const limit: Part = { kind: "limit", value: sensor.key };
     const own = rule.parts.findIndex((p) => p.kind === "sensor" && p.value === sensor.key);
