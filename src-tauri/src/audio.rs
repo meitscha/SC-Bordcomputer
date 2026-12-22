@@ -42,7 +42,7 @@ fn find_output_device(name: &str) -> Result<cpal::Device, String> {
 }
 
 /// Spielt die Datei ab und kehrt erst danach zurück.
-pub fn play(audio: Vec<u8>, output_device: &str) -> Result<(), String> {
+pub fn play(audio: Vec<u8>, output_device: &str, volume: f64) -> Result<(), String> {
     let device = find_output_device(output_device)?;
     let (_stream, handle) = rodio::OutputStream::try_from_device(&device)
         .map_err(|e| format!("Lautsprecher konnte nicht geöffnet werden: {e}"))?;
@@ -50,6 +50,7 @@ pub fn play(audio: Vec<u8>, output_device: &str) -> Result<(), String> {
         .map_err(|e| format!("Audio-Ausgabekanal konnte nicht erstellt werden: {e}"))?;
     let decoder = rodio::Decoder::new(Cursor::new(audio))
         .map_err(|e| format!("Audio konnte nicht dekodiert werden: {e}"))?;
+    sink.set_volume(volume.clamp(0.0, 1.0) as f32);
     sink.append(decoder);
     sink.sleep_until_end();
     Ok(())

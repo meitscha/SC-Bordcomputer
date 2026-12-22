@@ -10,7 +10,7 @@
     <div class="app-shell">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-badge">SC</div>
+          <img class="brand-badge" src="/logo.png" alt="" />
           <div>
             <h1>SC Bordcomputer <span id="app-version" class="app-version"></span></h1>
             <p class="subtitle">Sprachwarnungen für Star Citizen</p>
@@ -38,10 +38,12 @@
         <button class="tab-btn active" data-tab="welcome" role="tab">Willkommen</button>
         <button class="tab-btn" data-tab="sensors" role="tab">Sensoren</button>
         <button class="tab-btn" data-tab="alerts" role="tab">Warnungen</button>
+        <button class="tab-btn" data-tab="voice" role="tab">Stimme</button>
         <button class="tab-btn" data-tab="settings" role="tab">Einstellungen</button>
         <button class="tab-btn" data-tab="logs" role="tab">
           Protokoll <span id="badge-logs" class="tab-badge">0</span>
         </button>
+        <button class="tab-btn" data-tab="info" role="tab">Info</button>
       </nav>
 
       <main class="tab-content">
@@ -52,7 +54,7 @@
               <div class="card-header">
                 <h2>Willkommen beim SC Bordcomputer</h2>
               </div>
-              <p>Dein Bordcomputer liest die Werte aus Star Citizen und sagt dir Warnungen und Meldungen mit der Windows-Stimme an. Alles bleibt auf deinem PC.</p>
+              <p>Dein Bordcomputer liest die Werte aus Star Citizen und sagt dir Warnungen und Meldungen an. Alles bleibt auf deinem PC.</p>
             </div>
             <div class="card full-span welcome-card">
               <div class="card-header">
@@ -71,6 +73,7 @@
               <ul>
                 <li>Wähle einen Sensor oder ein Ereignis als Auslöser.</li>
                 <li>Setze den Satz aus Bausteinen zusammen: <strong>+ Text</strong> und <strong>+ Sensor</strong>.</li>
+                <li>Ein Klick auf eine Warnung klappt ihre Einstellungen auf.</li>
                 <li>Mit <strong>▶ Anhören</strong> hörst du, wie es klingt.</li>
                 <li>Einheiten wie Prozent oder Sekunden werden automatisch mitgesprochen.</li>
               </ul>
@@ -103,15 +106,7 @@
         <!-- TAB: WARNUNGEN -->
         <section id="tab-alerts" class="tab-panel">
           <div class="panel-intro">
-            <label class="switch switch-main"><input id="alerts-enabled" type="checkbox" role="switch" /><span><strong>Lokale Warnungen aktivieren</strong></span></label>
-            Windows liest dir deinen Text vor, sobald ein Spielwert die Bedingung erfüllt oder ein Ereignis eintritt. Änderungen werden sofort gespeichert.
-          </div>
-          <div class="alert-voice">
-            <label class="field"><span>Stimme</span><select id="alert-voice" class="select-input"></select></label>
-            <label class="field"><span>Lautsprecher</span><select id="alert-output" class="select-input"></select></label>
-            <label class="field"><span>Lautstärke</span><input id="alert-volume" type="range" min="0" max="1" step="0.05" /></label>
-            <label class="field"><span>Tempo</span><input id="alert-rate" type="range" min="0.5" max="2" step="0.1" /></label>
-            <button id="btn-alert-voice-test" class="btn btn-secondary btn-sm" type="button">Stimme testen</button>
+            Die App liest dir deinen Text vor, sobald ein Spielwert die Bedingung erfüllt oder ein Ereignis eintritt. Änderungen werden sofort gespeichert.
           </div>
           <div class="subbar">
             <button id="btn-alert-add" class="btn btn-secondary btn-sm" type="button">Neue Warnung</button>
@@ -120,9 +115,43 @@
           <div id="list-alerts" class="entity-list"></div>
         </section>
 
+        <!-- TAB: STIMME -->
+        <section id="tab-voice" class="tab-panel">
+          <div class="panel-intro">
+            <p><strong>Windows-Stimmen</strong> sind schon dabei.</p>
+            <p><strong>Phonon</strong> von Gradium ist mit 13 deutschen Stimmen fest eingebaut (das Tempo wirkt bei diesen Stimmen nicht).</p>
+            <p>Die Lizenzen findest du im Tab <strong>Info</strong>.</p>
+          </div>
+          <div class="alert-voice">
+            <label class="field"><span>Stimme</span><select id="alert-voice" class="select-input"></select></label>
+            <label class="field"><span>Lautsprecher</span><select id="alert-output" class="select-input"></select></label>
+            <label class="field"><span>Lautstärke</span><input id="alert-volume" type="range" min="0" max="1" step="0.05" /></label>
+            <label class="field"><span>Tempo</span><input id="alert-rate" type="range" min="0.5" max="2" step="0.1" /></label>
+            <button id="btn-alert-voice-test" class="btn btn-secondary btn-sm" type="button">Stimme testen</button>
+          </div>
+          <div id="voice-feedback" class="detect-feedback"></div>
+        </section>
+
         <!-- TAB: EINSTELLUNGEN -->
         <section id="tab-settings" class="tab-panel">
           <div class="settings-grid">
+            <div class="card full-span">
+              <div class="card-header">
+                <h2>Sprachansage</h2>
+              </div>
+              <label class="switch switch-main"><input id="alerts-enabled" type="checkbox" role="switch" /><span><strong>Lokale Warnungen aktivieren</strong></span></label>
+              <label class="field">
+                <span>Tastenkürzel zum Ein- und Ausschalten</span>
+                <div class="hotkey-row">
+                  <input id="hotkey-text" type="text" readonly />
+                  <button id="btn-hotkey-set" class="btn btn-secondary btn-sm" type="button">Festlegen</button>
+                  <button id="btn-hotkey-clear" class="btn btn-secondary btn-sm" type="button">Entfernen</button>
+                </div>
+              </label>
+              <div id="hotkey-feedback" class="detect-feedback"></div>
+              <p class="hint">Am besten eine Kombination aus <strong>2 oder 3 Tasten</strong> wählen, damit sich nichts mit den Spieleinstellungen überschneidet. Das Kürzel wirkt auch, während Star Citizen im Vordergrund ist. Ein- und ausschalten geht auch per Rechtsklick auf das Symbol neben der Uhr.</p>
+            </div>
+
             <div class="card full-span">
               <div class="card-header">
                 <h2>Star Citizen (Game Telemetry gRPC)</h2>
@@ -154,6 +183,13 @@
               <div id="detect-feedback" class="detect-feedback"></div>
             </div>
 
+            <div class="card full-span">
+              <div class="card-header">
+                <h2>Programm</h2>
+              </div>
+              <label class="switch switch-main"><input id="cfg-autostart" type="checkbox" role="switch" /><span><strong>Automatisch mit Windows starten</strong></span></label>
+              <p class="hint">Beim Minimieren und Schließen bleibt nur das Symbol rechts unten neben der Uhr.</p>
+            </div>
           </div>
         </section>
 
@@ -171,6 +207,49 @@
             <button id="btn-clear-logs" class="btn btn-secondary btn-sm" type="button">Protokoll leeren</button>
           </div>
           <div id="log-container" class="log-box"></div>
+        </section>
+
+        <!-- TAB: INFO -->
+        <section id="tab-info" class="tab-panel">
+          <div class="settings-grid">
+            <div class="card full-span">
+              <div class="card-header">
+                <h2>SC Bordcomputer <span id="info-version" class="app-version"></span></h2>
+              </div>
+              <p>Liest die Werte aus Star Citizen (Game Telemetry) und sagt dir Warnungen und Meldungen an.</p>
+              <p class="hint">Inoffizielles Fanprojekt ohne Verbindung zu Cloud Imperium Games. Star Citizen ist eine Marke der jeweiligen Rechteinhaber.</p>
+              <p class="hint">Projektseite: github.com/meitscha/SC-Bordcomputer</p>
+            </div>
+            <div class="card full-span">
+              <div class="card-header">
+                <h2>Datenschutz</h2>
+              </div>
+              <p>Alles läuft auf deinem PC. Ins Internet geht die App nur, wenn du im Menü neben der Uhr auf „Auf neue Version prüfen“ klickst; dann fragt sie GitHub nach dem neuesten Release.</p>
+            </div>
+            <div class="card full-span">
+              <div class="card-header">
+                <h2>Lizenzen</h2>
+              </div>
+              <ul class="info-list">
+                <li><strong>Phonon 40m German</strong> von Gradium: CC BY-NC 4.0, nur nicht kommerzielle Nutzung, unverändert übernommen.<br />creativecommons.org/licenses/by-nc/4.0 · huggingface.co/gradium/phonon-40m-de</li>
+                <li><strong>Phonon voices</strong> (13 deutsche Stimmen) von Gradium: laut Anbieterseite Apache 2.0, unverändert übernommen. Mit dem Modell nur nicht kommerziell nutzbar.<br />huggingface.co/gradium/phonon-voices</li>
+                <li><strong>ptts</strong> (Laufzeit für Phonon): MIT oder Apache 2.0. github.com/gradium-ai/xn-ptts</li>
+                <li><strong>Tauri</strong> und weitere Rust- und JavaScript-Bausteine: überwiegend MIT bzw. Apache 2.0.</li>
+                <li><strong>Windows-Stimmen</strong> gehören zu Windows (Microsoft).</li>
+              </ul>
+              <details id="license-details">
+                <summary>Alle Lizenztexte anzeigen</summary>
+                <pre id="license-text">Wird geladen …</pre>
+              </details>
+              <p class="hint">Phonon darf nicht genutzt werden, um echte Personen nachzuahmen oder Zuhörer darüber zu täuschen, wer spricht.</p>
+            </div>
+            <div class="card full-span">
+              <div class="card-header">
+                <h2>Danke</h2>
+              </div>
+              <p>An <strong>Gradium</strong> für Phonon.</p>
+            </div>
+          </div>
         </section>
       </main>
 

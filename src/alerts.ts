@@ -5,20 +5,23 @@ import { listen } from "@tauri-apps/api/event";
 
 interface AlertRule {
   id: string;
+  name?: string;
   enabled: boolean;
   sensor_key: string;
   condition: string;
   value: string;
+  check_key?: string;
   parts: Part[];
 }
 
 interface Part {
-  kind: "text" | "sensor";
+  kind: "text" | "sensor" | "minutes";
   value: string;
 }
 
 interface AlertSettings {
   enabled: boolean;
+  hotkey: number[];
   voice: string;
   output_device: string;
   volume: number;
@@ -36,6 +39,7 @@ interface SensorInfo {
   category_de: string;
   name_de: string;
   unit: string | null;
+  options?: string[];
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -56,7 +60,7 @@ const EVENTS: SensorInfo[] = [
   ["enter_seat", "Sitz betreten"],
   ["leave_seat", "Sitz verlassen"],
   ["quantum_start", "Quantumreise gestartet"],
-  ["quantum_end", "Quantumreise fast beendet (5 Sekunden)"],
+  ["quantum_end", "Quantumreise fast beendet"],
   ["ingame", "Im Spiel angekommen (Begrüßung)"],
 ].map(([key, name_de]) => ({ key: `event:${key}`, category_de: "Ereignis", name_de, unit: null }));
 
@@ -83,10 +87,12 @@ function updateValueCells() {
   });
 }
 
+// Meldungen erscheinen in beiden Tabs, die etwas vorlesen können.
 function feedback(text: string, isError = false) {
-  const el = $("alerts-feedback");
-  el.textContent = text;
-  el.classList.toggle("is-warn", isError);
+  for (const id of ["alerts-feedback", "voice-feedback"]) {
+    $(id).textContent = text;
+    $(id).classList.toggle("is-warn", isError);
+  }
 }
 
 async function save() {
@@ -153,7 +159,7 @@ function sensorPicker(selected: string, onPick: (key: string) => void, options =
 
   const showSelected = () => {
     const s = sensors.find((x) => x.key === selected);
-    input.value = s ? sensorLabel(s) : `${selected} (nicht gefunden)`;
+    input.value = s ? sensorLabel(s) : selected ? `${selected} (nicht gefunden)` : "";
   };
   const matches = (query: string) => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -223,7 +229,7 @@ function partsEditor(rule: AlertRule): HTMLElement {
   const render = () => {
     const blocks = rule.parts.map((part) => {
       const block = document.createElement("div");
-      block.className = `part part-${part.kind}`;
+      block.className = `part part-${part.kind === "text" ? "text" : "sensor"}`;
       if (part.kind === "text") {
         const input = document.createElement("input");
         input.type = "text";
@@ -239,7 +245,21 @@ function partsEditor(rule: AlertRule): HTMLElement {
         block.append(input);
       } else {
         const current = document.createElement("strong");
+        const minutes = document.createElement("label");
+        minutes.className = "part-minutes";
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = part.kind === "minutes";
+        check.addEventListener("change", () => {
+          part.kind = check.checked ? "minutes" : "sensor";
+          save();
+        });
+        minutes.append(check, "in Minuten");
         const show = () => {
+          // Den Haken gibt es nur bei Werten in Sekunden.
+          const seconds = unitOf(part.value) === "s";
+          minutes.classList.toggle("hidden", !seconds);
+          if (!seconds) part.kind = "sensor";
           current.dataset.alertSensor = part.value;
           current.textContent = formatValue(part.value, liveValues[part.value]);
         };
@@ -253,7 +273,7 @@ function partsEditor(rule: AlertRule): HTMLElement {
           },
           readings
         );
-        block.append(picker, current);
+        block.append(picker, current, minutes);
       }
       const remove = button("✕", "Baustein entfernen", () => {
         rule.parts = rule.parts.filter((p) => p !== part);
@@ -271,7 +291,7 @@ function partsEditor(rule: AlertRule): HTMLElement {
       save();
     };
     const addText = button("+ Text", "Text-Baustein anhängen", add({ kind: "text", value: "" }));
-    const addSensor = button("+ Sensor", "Sensor-Baustein anhängen", add({ kind: "sensor", value: "health" }));
+    const addSensor = button("+ Sensor", "Sensor-Baustein anhängen", add({ kind: "sensor", value: "" }));
     addText.className = addSensor.className = "btn btn-secondary btn-sm";
     box.replaceChildren(...blocks, addText, addSensor);
   };
@@ -280,29 +300,109 @@ function partsEditor(rule: AlertRule): HTMLElement {
   return box;
 }
 
+const QUANTUM_END = "event:quantum_end";
+const openRules = new Set<string>();
+
+const sensorName = (key: string) => sensors.find((s) => s.key === key)?.name_de ?? key;
+
+// Kurzfassung für die zugeklappte Zeile.
+function summary(rule: AlertRule): { title: string; text: string } {
+  const condition = CONDITIONS.find(([v]) => v === rule.condition)?.[1];
+  let title = rule.sensor_key ? sensorName(rule.sensor_key) : "Neue Warnung";
+  // "ist nicht Ruhig" heißt einfach: die Warnung ist an.
+  if (rule.condition === "differs" && rule.value.toLowerCase() === "ruhig") {
+    // nur der Name
+  } else if (condition && isEvent(rule.sensor_key)) {
+    if (rule.check_key) title += ` · ${sensorName(rule.check_key)} ${condition} ${rule.value}`;
+  } else if (condition) {
+    title += ` ${condition} ${rule.value}`;
+  }
+  const text = rule.parts
+    .map((p) => (p.kind === "text" ? p.value : p.value && `[${sensorName(p.value)}]`))
+    .filter(Boolean)
+    .join(" ");
+  return { title: rule.name || title, text: text || "Noch kein Text." };
+}
+
+// Zeile am Griff nach oben oder unten ziehen, innerhalb ihrer Rubrik.
+function dragHandle(row: HTMLElement): HTMLElement {
+  const handle = document.createElement("span");
+  handle.className = "alert-handle";
+  handle.title = "Ziehen, um die Reihenfolge zu ändern";
+  handle.textContent = "≡";
+  handle.addEventListener("pointerdown", (start) => {
+    if (start.button !== 0) return;
+    start.preventDefault();
+    const box = row.parentElement!;
+    row.classList.add("is-dragged");
+    const move = (e: PointerEvent) => {
+      const next = [...box.children].find((other) => {
+        const r = other.getBoundingClientRect();
+        return other !== row && e.clientY < r.top + r.height / 2;
+      });
+      if (next !== row.nextElementSibling) box.insertBefore(row, next ?? null);
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      row.classList.remove("is-dragged");
+      applyOrder([...box.children].map((el) => (el as HTMLElement).dataset.rule!));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  });
+  return handle;
+}
+
+// Die gezogenen Regeln tauschen nur untereinander ihre Plätze.
+function applyOrder(ids: string[]) {
+  const ordered = ids.map((id) => settings.rules.find((r) => r.id === id)!);
+  let i = 0;
+  const rules = settings.rules.map((r) => (ids.includes(r.id) ? ordered[i++] : r));
+  if (rules.every((r, at) => r === settings.rules[at])) return;
+  settings.rules = rules;
+  save();
+}
+
 function ruleRow(rule: AlertRule): HTMLElement {
   const row = document.createElement("div");
   row.className = "alert-row";
+  row.dataset.rule = rule.id;
+  const head = document.createElement("div");
+  head.className = "alert-head";
+  const body = document.createElement("div");
+  body.className = "alert-body";
 
   const enabled = document.createElement("input");
   enabled.type = "checkbox";
   enabled.checked = rule.enabled;
-  enabled.title = "Regel aktiv";
+  enabled.title = "Warnung ein/aus";
 
-  const sensor = sensorPicker(rule.sensor_key, (key) => {
-    rule.sensor_key = key;
-    showConditionFields();
-    scheduleSave();
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "alert-toggle";
+  const title = document.createElement("strong");
+  const text = document.createElement("span");
+  const arrow = document.createElement("i");
+  toggle.append(title, text, arrow);
+  const refresh = () => {
+    const s = summary(rule);
+    title.textContent = s.title;
+    text.textContent = s.text;
+    row.classList.toggle("is-off", !rule.enabled);
+  };
+  const showOpen = () => {
+    const open = openRules.has(rule.id);
+    body.classList.toggle("hidden", !open);
+    arrow.textContent = open ? "▲" : "▼";
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.addEventListener("click", () => {
+    if (!openRules.delete(rule.id)) openRules.add(rule.id);
+    showOpen();
   });
-
-  const condition = document.createElement("select");
-  condition.className = "select-input";
-  fillSelect(condition, CONDITIONS, rule.condition);
-
-  const value = document.createElement("input");
-  value.type = "text";
-  value.value = rule.value;
-  value.placeholder = "Wert";
 
   const test = document.createElement("button");
   test.type = "button";
@@ -313,30 +413,168 @@ function ruleRow(rule: AlertRule): HTMLElement {
 
   const remove = document.createElement("button");
   remove.type = "button";
-  remove.className = "btn btn-secondary btn-sm";
-  remove.textContent = "Löschen";
+  remove.className = "btn btn-secondary btn-sm alert-remove";
+  remove.textContent = "Warnung löschen";
   remove.addEventListener("click", () => {
     settings.rules = settings.rules.filter((r) => r !== rule);
     renderRules();
     save();
   });
 
-  const bind = (el: HTMLInputElement | HTMLSelectElement, apply: () => void) =>
-    el.addEventListener("input", () => {
-      apply();
+  const field = (label: string, ...content: HTMLElement[]) => {
+    const line = document.createElement("div");
+    line.className = "alert-line";
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    line.append(caption, ...content);
+    return line;
+  };
+
+  const pencil = document.createElement("button");
+  pencil.type = "button";
+  pencil.className = "alert-pencil";
+  pencil.textContent = "✎";
+  pencil.title = "Überschrift bearbeiten";
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.className = "alert-name hidden";
+  nameInput.maxLength = 80;
+  const editName = (editing: boolean) => {
+    nameInput.classList.toggle("hidden", !editing);
+    toggle.classList.toggle("hidden", editing);
+    pencil.classList.toggle("hidden", editing);
+  };
+  let before = "";
+  pencil.addEventListener("click", () => {
+    before = summary(rule).title;
+    nameInput.value = before;
+    editName(true);
+    nameInput.focus();
+    nameInput.select();
+  });
+  // Enter und Klick daneben übernehmen, Esc bricht ab.
+  const storeName = (keep: boolean) => {
+    if (nameInput.classList.contains("hidden")) return;
+    const name = nameInput.value.trim();
+    editName(false);
+    if (!keep || name === before) return;
+    rule.name = name;
+    refresh();
+    save();
+  };
+  nameInput.addEventListener("blur", () => storeName(true));
+  nameInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") storeName(true);
+    if (e.key === "Escape") storeName(false);
+  });
+
+  const conditionLine = document.createElement("div");
+  // Ereignisse vergleichen mit einem frei gewählten Sensor, Sensorwarnungen mit sich selbst.
+  const showCondition = () => {
+    const event = isEvent(rule.sensor_key);
+    const quantumEnd = rule.sensor_key === QUANTUM_END;
+
+    const condition = document.createElement("select");
+    condition.className = "select-input";
+    const first = event ? [["", "immer (ohne Bedingung)"]] : rule.condition ? [] : [["", "Bedingung …"]];
+    fillSelect(condition, quantumEnd ? CONDITIONS : [...first, ...CONDITIONS], rule.condition);
+
+    // Verglichen wird bei Ereignissen mit dem gewählten Sensor.
+    const source = () => (event ? (rule.check_key ?? "") : rule.sensor_key);
+    const value = document.createElement("span");
+    value.className = "alert-value-box";
+    const showValue = () => {
+      const key = source();
+      const info = sensors.find((s) => s.key === key);
+      const known = info?.options ?? [];
+      let field: HTMLInputElement | HTMLSelectElement;
+      if (known.length) {
+        field = document.createElement("select");
+        field.className = "select-input";
+        // Ältere Schreibweisen wie "ruhig" auf den bekannten Eintrag legen.
+        const match = known.find((v) => v.toLowerCase() === rule.value.trim().toLowerCase());
+        fillSelect(field, [["", "Wert …"], ...known.map((v) => [v, v])], match ?? rule.value);
+      } else {
+        field = document.createElement("input");
+        field.type = "text";
+        field.className = "alert-value";
+        field.value = rule.value;
+        field.placeholder = info?.unit ? `Wert in ${info.unit}` : "Wert";
+      }
+      field.addEventListener("input", () => {
+        rule.value = field.value;
+        scheduleSave();
+      });
+      const now = document.createElement("small");
+      now.className = "alert-now";
+      if (key) {
+        now.dataset.alertSensor = key;
+        now.textContent = formatValue(key, liveValues[key]);
+      }
+      value.replaceChildren(field, now);
+    };
+
+    const check = sensorPicker(
+      rule.check_key ?? "",
+      (key) => {
+        rule.check_key = key;
+        rule.value = "";
+        showValue();
+        refresh();
+        scheduleSave();
+      },
+      sensors.filter((s) => !isEvent(s.key))
+    );
+    check.classList.add("alert-check");
+
+    const showExtras = () => check.classList.toggle("hidden", !rule.condition);
+    value.classList.toggle("hidden", event && !rule.condition);
+    if (event) showExtras();
+
+    condition.addEventListener("input", () => {
+      rule.condition = condition.value;
+      value.classList.toggle("hidden", event && !rule.condition);
+      if (event) showExtras();
       scheduleSave();
     });
-  // Ereignisse haben weder Bedingung noch Wert.
-  const showConditionFields = () => {
-    condition.style.visibility = value.style.visibility = isEvent(rule.sensor_key) ? "hidden" : "";
+    showValue();
+
+    const fields = event ? [check, condition, value] : [condition, value];
+    // Ohne Bedingung steht beim Ereignis nur die Auswahl "immer" da.
+    conditionLine.replaceChildren(field(quantumEnd ? "Auslösen, wenn" : event ? "Nur wenn" : "Wenn der Wert", ...fields));
   };
-  showConditionFields();
 
-  bind(enabled, () => (rule.enabled = enabled.checked));
-  bind(condition, () => (rule.condition = condition.value));
-  bind(value, () => (rule.value = value.value));
+  const trigger = sensorPicker(rule.sensor_key, (key) => {
+    const before = rule.sensor_key;
+    // Ein Wert des alten Sensors passt nicht zum neuen.
+    if (before && before !== key) rule.value = "";
+    rule.sensor_key = key;
+    if (key === QUANTUM_END) {
+      Object.assign(rule, { check_key: "quantum_eta", condition: "below", value: "5" });
+    } else if (before === QUANTUM_END || isEvent(before) !== isEvent(key)) {
+      Object.assign(rule, { check_key: "", condition: "", value: "" });
+    }
+    showCondition();
+    refresh();
+    scheduleSave();
+  });
+  showCondition();
 
-  row.append(enabled, sensor, condition, value, partsEditor(rule), test, remove);
+  enabled.addEventListener("input", () => {
+    rule.enabled = enabled.checked;
+    scheduleSave();
+  });
+  // Nach jeder Eingabe im Bereich die Kurzfassung nachziehen.
+  for (const type of ["input", "click"]) {
+    row.addEventListener(type, () => queueMicrotask(refresh));
+  }
+
+  if (rule.sensor_key) head.append(dragHandle(row));
+  head.append(enabled, toggle, nameInput, pencil, test);
+  body.append(field("Auslöser", trigger), conditionLine, field("Ansage", partsEditor(rule)), remove);
+  row.append(head, body);
+  refresh();
+  showOpen();
   return row;
 }
 
@@ -349,7 +587,117 @@ function renderRules() {
     list.replaceChildren(empty);
     return;
   }
-  list.replaceChildren(...settings.rules.map(ruleRow));
+  const group = (label: string, rules: AlertRule[]) => {
+    if (rules.length === 0) return [];
+    const heading = document.createElement("button");
+    heading.type = "button";
+    heading.className = "alert-group";
+    const box = document.createElement("div");
+    box.className = "alert-group-rows";
+    box.append(...rules.map(ruleRow));
+    const memory = `alerts-closed-${label}`;
+    const show = (closed: boolean) => {
+      box.classList.toggle("hidden", closed);
+      heading.textContent = `${closed ? "▶" : "▼"} ${label} (${rules.length})`;
+      heading.setAttribute("aria-expanded", String(!closed));
+    };
+    show(localStorage.getItem(memory) === "1");
+    heading.addEventListener("click", () => {
+      const closed = !box.classList.contains("hidden");
+      localStorage.setItem(memory, closed ? "1" : "0");
+      show(closed);
+    });
+    return [heading, box];
+  };
+  list.replaceChildren(
+    // Neue, noch leere Warnungen stehen ganz oben.
+    ...settings.rules.filter((r) => !r.sensor_key).map(ruleRow),
+    ...group("Ereignisse", settings.rules.filter((r) => r.sensor_key))
+  );
+}
+
+const MODIFIERS = [17, 16, 18];
+
+function keyName(code: number): string {
+  const names: Record<number, string> = {
+    8: "Rücktaste", 9: "Tab", 12: "Num 5", 13: "Enter", 16: "Umschalt", 17: "Strg", 18: "Alt",
+    19: "Pause", 32: "Leertaste", 33: "Bild auf", 34: "Bild ab", 35: "Ende", 36: "Pos1",
+    37: "Pfeil links", 38: "Pfeil hoch", 39: "Pfeil rechts", 40: "Pfeil runter", 45: "Einfg",
+    46: "Entf", 106: "Num *", 107: "Num +", 109: "Num -", 110: "Num ,", 111: "Num /", 145: "Rollen",
+  };
+  if (names[code]) return names[code];
+  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code);
+  if (code >= 96 && code <= 105) return `Num ${code - 96}`;
+  if (code >= 112 && code <= 135) return `F${code - 111}`;
+  return `Sondertaste ${code}`;
+}
+
+// Strg, Umschalt und Alt stehen vorne.
+const sortKeys = (keys: number[]) => {
+  const rank = (k: number) => (MODIFIERS.includes(k) ? MODIFIERS.indexOf(k) : MODIFIERS.length);
+  return [...keys].sort((a, b) => rank(a) - rank(b));
+};
+
+function initHotkey() {
+  const field = $<HTMLInputElement>("hotkey-text");
+  const set = $<HTMLButtonElement>("btn-hotkey-set");
+  const clear = $<HTMLButtonElement>("btn-hotkey-clear");
+  const note = $("hotkey-feedback");
+  const show = () => {
+    field.value = (settings.hotkey ?? []).map(keyName).join(" + ") || "keins festgelegt";
+  };
+  show();
+
+  set.addEventListener("click", async () => {
+    const previous = settings.hotkey ?? [];
+    const held = new Set<number>();
+    // Während der Eingabe ist das alte Kürzel abgeschaltet.
+    settings.hotkey = [];
+    await save();
+    set.disabled = clear.disabled = true;
+    field.value = "Tasten drücken …";
+    note.textContent = "Kombination drücken und loslassen. Esc bricht ab.";
+
+    const finish = (keys: number[], message: string) => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("keyup", up, true);
+      window.removeEventListener("blur", cancel);
+      settings.hotkey = keys;
+      set.disabled = clear.disabled = false;
+      note.textContent = message;
+      show();
+      save();
+    };
+    const cancel = () => finish(previous, "Abgebrochen.");
+    const down = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") return cancel();
+      // Die Windows-Taste bleibt Windows vorbehalten.
+      if (e.keyCode !== 91 && e.keyCode !== 92) held.add(e.keyCode);
+    };
+    const up = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const keys = sortKeys([...held]);
+      if (keys.length === 0) return;
+      if (keys.every((k) => MODIFIERS.includes(k))) {
+        return finish(previous, "Bitte zusätzlich eine normale Taste drücken.");
+      }
+      if (keys.length > 3) return finish(previous, "Bitte höchstens 3 Tasten.");
+      finish(keys, "Tastenkürzel gespeichert.");
+    };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
+    window.addEventListener("blur", cancel);
+  });
+
+  clear.addEventListener("click", () => {
+    settings.hotkey = [];
+    note.textContent = "Tastenkürzel entfernt.";
+    show();
+    save();
+  });
 }
 
 export async function initAlerts(sensorList: SensorInfo[]) {
@@ -369,20 +717,32 @@ export async function initAlerts(sensorList: SensorInfo[]) {
   const volume = $<HTMLInputElement>("alert-volume");
   const rate = $<HTMLInputElement>("alert-rate");
 
-  fillSelect(voice, [["", "Windows-Standardstimme"], ...initial.voices.map((v) => [v.id, v.name])], settings.voice);
+  const showVoiceList = (voices: AlertState["voices"]) =>
+    fillSelect(voice, [["", "Windows-Standardstimme"], ...voices.map((v) => [v.id, v.name])], settings.voice);
+  showVoiceList(initial.voices);
   fillSelect(device, [["", "Standard-Lautsprecher"], ...outputs.map((o) => [o, o])], settings.output_device);
   volume.value = String(settings.volume);
   rate.value = String(settings.rate);
 
   const main = $<HTMLInputElement>("alerts-enabled");
-  main.checked = settings.enabled;
-  renderPill();
-  main.addEventListener("change", () => {
-    settings.enabled = main.checked;
+  const showEnabled = () => {
+    main.checked = settings.enabled;
     renderPill();
-    if (main.checked) speak("Lokale Warnungen aktiviert.");
-    else save();
+  };
+  showEnabled();
+  main.addEventListener("change", async () => {
+    try {
+      await invoke("set_alerts_enabled", { enabled: main.checked });
+    } catch (e) {
+      feedback(String(e), true);
+    }
   });
+  // Kommt auch nach Tastenkürzel und Menü neben der Uhr.
+  await listen<boolean>("alerts://enabled", (ev) => {
+    settings.enabled = ev.payload;
+    showEnabled();
+  });
+  initHotkey();
 
   voice.addEventListener("change", () => {
     settings.voice = voice.value;
@@ -402,18 +762,18 @@ export async function initAlerts(sensorList: SensorInfo[]) {
   });
   $("btn-alert-voice-test").addEventListener("click", () => speak("Das ist deine Stimme für Warnungen."));
   $("btn-alert-add").addEventListener("click", () => {
-    settings.rules.push({
-      id: crypto.randomUUID(),
+    const id = crypto.randomUUID();
+    openRules.add(id);
+    settings.rules.unshift({
+      id,
       enabled: true,
-      sensor_key: "thirst",
-      condition: "below",
-      value: "20",
-      parts: [
-        { kind: "text", value: "Ich habe Durst, meine Hydration ist bei" },
-        { kind: "sensor", value: "thirst" },
-      ],
+      sensor_key: "",
+      condition: "",
+      value: "",
+      parts: [{ kind: "text", value: "" }],
     });
     renderRules();
+    $("list-alerts").scrollTop = 0;
     save();
   });
 

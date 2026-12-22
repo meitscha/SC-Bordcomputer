@@ -280,7 +280,22 @@ $("btn-save-connect").addEventListener("click", async () => {
   }
 });
 
+async function initAutostart() {
+  const box = $<HTMLInputElement>("cfg-autostart");
+  box.addEventListener("change", async () => {
+    try {
+      await invoke("set_autostart", { enabled: box.checked });
+      $("footer-status").textContent = box.checked ? "Startet ab jetzt mit Windows." : "Autostart ausgeschaltet.";
+    } catch (err) {
+      box.checked = !box.checked;
+      $("footer-status").textContent = String(err);
+    }
+  });
+  box.checked = await invoke<boolean>("get_autostart");
+}
+
 async function init() {
+  initAutostart();
   const initial = await invoke<InitialState>("get_initial_state");
   state.config = initial.config;
   state.sensors = initial.sensors;
@@ -312,5 +327,15 @@ async function init() {
 init();
 
 getVersion().then((v) => {
-  $("app-version").textContent = `v${v}`;
+  $("app-version").textContent = $("info-version").textContent = `v${v}`;
 });
+
+// Die Lizenztexte sind groß und werden erst beim Aufklappen geladen.
+$("license-details").addEventListener(
+  "toggle",
+  async () => {
+    const res = await fetch("/lizenzen.txt");
+    $("license-text").textContent = res.ok ? await res.text() : "Lizenzdatei fehlt.";
+  },
+  { once: true }
+);

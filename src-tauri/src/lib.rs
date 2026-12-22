@@ -2,9 +2,12 @@ mod alerts;
 mod audio;
 mod bridge;
 mod config;
+mod hotkey;
+mod phonon;
 // Die Sensortabelle enthält auch Angaben, die nur die Bridge brauchte.
 #[allow(dead_code)]
 mod sensors;
+mod update;
 
 use alerts::{windows_tts, AlertRule, AlertSettings, VoiceDto};
 use bridge::{
@@ -15,9 +18,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 #[derive(Serialize)]
 struct InitialStateDto {
@@ -90,13 +94,45 @@ struct AlertStateDto {
 fn get_alerts(state: State<'_, Arc<SharedState>>) -> Result<AlertStateDto, String> {
     Ok(AlertStateDto {
         settings: state.alerts.settings(),
-        voices: windows_tts::voices()?,
+        voices: {
+            let mut voices = windows_tts::voices()?;
+            voices.extend(phonon::voices());
+            voices
+        },
     })
 }
 
 #[tauri::command]
-fn save_alerts(state: State<'_, Arc<SharedState>>, settings: AlertSettings) -> Result<(), String> {
+fn save_alerts(state: State<'_, Arc<SharedState>>, mut settings: AlertSettings) -> Result<(), String> {
+    // Ein/Aus ändert nur set_alerts_enabled, sonst überschriebe ein alter Stand das Tastenkürzel.
+    settings.enabled = state.alerts.settings().enabled;
     state.alerts.save(settings)
+}
+
+/// Das Häkchen im Menü neben der Uhr.
+struct TrayToggle(CheckMenuItem<tauri::Wry>);
+
+/// Gemeinsamer Weg für Einstellungen, Tastenkürzel und Menü neben der Uhr.
+fn switch_alerts(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let state = app.state::<Arc<SharedState>>();
+    let result = state.alerts.set_enabled(enabled);
+    let now = state.alerts.settings().enabled;
+    if let Some(toggle) = app.try_state::<TrayToggle>() {
+        let _ = toggle.0.set_checked(now);
+    }
+    let _ = app.emit("alerts://enabled", now);
+    result
+}
+
+fn toggle_alerts(app: &AppHandle) {
+    let enabled = app.state::<Arc<SharedState>>().alerts.settings().enabled;
+    // Fehler der Sprachausgabe stehen schon im Protokoll.
+    let _ = switch_alerts(app, !enabled);
+}
+
+#[tauri::command]
+fn set_alerts_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    switch_alerts(&app, enabled)
 }
 
 #[tauri::command]
@@ -107,6 +143,18 @@ fn test_alert(state: State<'_, Arc<SharedState>>, text: String) -> Result<(), St
 #[tauri::command]
 fn preview_alert(state: State<'_, Arc<SharedState>>, rule: AlertRule) -> Result<(), String> {
     state.alerts.preview(&rule)
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let launcher = app.autolaunch();
+    let result = if enabled { launcher.enable() } else { launcher.disable() };
+    result.map_err(|e| format!("Autostart konnte nicht geändert werden: {e}"))
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -123,9 +171,14 @@ pub fn run() {
     let initial_cfg = load_config();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .setup(move |app| {
             let shared = spawn_bridge_runtime(app.handle().clone(), initial_cfg.clone());
+            let alerts = shared.alerts.clone();
             app.manage(shared);
+            let enabled = alerts.settings().enabled;
+            let handle = app.handle().clone();
+            hotkey::watch(alerts, move || toggle_alerts(&handle));
 
             // Großes Symbol für die Taskleiste setzen (Tauri setzt unter Windows nur das kleine)
             #[cfg(windows)]
@@ -136,9 +189,12 @@ pub fn run() {
             }
 
             let open_item = MenuItem::with_id(app, "open", "SC Bordcomputer öffnen", true, None::<&str>)?;
+            let toggle_item = CheckMenuItem::with_id(app, "toggle", "Sprachansage aktiviert", true, enabled, None::<&str>)?;
+            let update_item = MenuItem::with_id(app, "update", "Auf neue Version prüfen", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "SC Bordcomputer beenden", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &sep, &quit_item])?;
+            let menu = Menu::with_items(app, &[&open_item, &toggle_item, &update_item, &sep, &quit_item])?;
+            app.manage(TrayToggle(toggle_item));
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -150,6 +206,11 @@ pub fn run() {
             tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
+                    "toggle" => toggle_alerts(app),
+                    "update" => {
+                        let current = app.package_info().version.to_string();
+                        tauri::async_runtime::spawn(update::check(current));
+                    }
                     "quit" => {
                         app.exit(0);
                     }
@@ -170,6 +231,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Minimieren: Fenster ganz ausblenden, es bleibt nur das Symbol neben der Uhr.
+            if matches!(event, WindowEvent::Resized(_)) && window.is_minimized().unwrap_or(false) {
+                let _ = window.hide();
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<Arc<SharedState>>();
                 let minimize = tauri::async_runtime::block_on(async {
@@ -190,8 +255,11 @@ pub fn run() {
             get_output_devices,
             get_alerts,
             save_alerts,
+            set_alerts_enabled,
             test_alert,
             preview_alert,
+            get_autostart,
+            set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -36,6 +36,8 @@ pub struct SensorDto {
     pub description_de: String,
     pub proto_path: String,
     pub unit: Option<String>,
+    /// Bekannte Werte zur Auswahl; leer bei Zahlen und freien Texten.
+    pub options: Vec<String>,
 }
 
 pub struct SharedState {
@@ -48,8 +50,45 @@ pub struct SharedState {
     pub alerts: Arc<AlertManager>,
 }
 
+/// Liest aus einer ID wie "pub_euw1b_13459838_170" die Region.
+fn shard_region(shard_id: &str) -> Option<&'static str> {
+    let code = shard_id.split(['_', '-']).nth(1)?.to_lowercase();
+    Some(match code.as_str() {
+        c if c.starts_with("eu") => "Europa",
+        c if c.starts_with("us") => "USA",
+        // Sydney heißt "apse2", alles andere mit "ap" liegt in Asien.
+        c if c.starts_with("apse") => "Australien",
+        c if c.starts_with("ap") => "Asien",
+        _ => "einer unbekannten Region",
+    })
+}
+
+/// Dieselben Texte, die `sensors.rs` und `shard_region` liefern.
+fn known_values(key: &str, component: &str) -> Vec<String> {
+    let values: &[&str] = match key {
+        _ if component == "binary_sensor" => &["an", "aus"],
+        _ if key.starts_with("warn_") => &["Ruhig", "Warnung", "Alarm"],
+        "gear" | "vtol" | "transformation" => {
+            &["Eingefahren", "Fährt aus", "Ausgefahren", "Fährt ein"]
+        }
+        "game_state" => &["Menü", "Laden", "Im Spiel"],
+        "locomotion" => &["Zu Fuß", "EVA", "Sitzt"],
+        "crew_role" => &["Pilot", "Schütze", "Crew"],
+        "operator_mode" => &[
+            "Inaktiv", "Flug", "Kampf", "Turm", "Raketen", "Scannen", "Mining", "Quantum",
+            "Tanken", "Salvage",
+        ],
+        "ship_type" => &["Raumschiff", "Bodenfahrzeug", "Gravlev", "Boot"],
+        "master_mode" => &["NAV", "SCM", "Stealth"],
+        "quantum_state" => &["Aus", "Bereit", "Ausrichten", "Quantumflug", "Abkühlen"],
+        "shard_region" => &["Europa", "USA", "Australien", "Asien"],
+        _ => &[],
+    };
+    values.iter().map(|v| v.to_string()).collect()
+}
+
 pub fn all_sensor_dtos() -> Vec<SensorDto> {
-    SENSORS
+    let mut list: Vec<SensorDto> = SENSORS
         .iter()
         .map(|s| SensorDto {
             key: s.key.to_string(),
@@ -58,8 +97,23 @@ pub fn all_sensor_dtos() -> Vec<SensorDto> {
             description_de: s.description_de.to_string(),
             proto_path: s.proto_path.to_string(),
             unit: s.unit.map(|u| u.to_string()),
+            options: known_values(s.key, s.ha_component),
         })
-        .collect()
+        .collect();
+    // Aus der Shard-ID abgeleitet, steht direkt dahinter.
+    if let Some(at) = list.iter().position(|s| s.key == "shard_id") {
+        let region = SensorDto {
+            key: "shard_region".to_string(),
+            category_de: list[at].category_de.clone(),
+            name_de: "Shard-Region".to_string(),
+            description_de: "Region des Servers: Europa, USA, Australien oder Asien.".to_string(),
+            proto_path: list[at].proto_path.clone(),
+            unit: None,
+            options: known_values("shard_region", "sensor"),
+        };
+        list.insert(at + 1, region);
+    }
+    list
 }
 
 pub async fn push_log(app: &AppHandle, state: &Arc<SharedState>, level: &str, message: impl Into<String>) {
@@ -115,7 +169,7 @@ async fn set_game_status(app: &AppHandle, state: &Arc<SharedState>, connected: b
 
 pub fn spawn_bridge_runtime(app: AppHandle, initial_cfg: AppConfig) -> Arc<SharedState> {
     let (config_tx, config_rx) = mpsc::unbounded_channel();
-    let (speech_err_tx, mut speech_err_rx) = mpsc::unbounded_channel::<String>();
+    let (speech_tx, mut speech_rx) = mpsc::unbounded_channel::<(&'static str, String)>();
     let shared = Arc::new(SharedState {
         config: RwLock::new(initial_cfg.clone()),
         status: RwLock::new(BridgeStatusPayload {
@@ -125,16 +179,16 @@ pub fn spawn_bridge_runtime(app: AppHandle, initial_cfg: AppConfig) -> Arc<Share
         live_values: RwLock::new(HashMap::new()),
         logs: Mutex::new(VecDeque::with_capacity(500)),
         config_tx,
-        alerts: AlertManager::new(move |err| {
-            let _ = speech_err_tx.send(err);
+        alerts: AlertManager::new(move |level, message| {
+            let _ = speech_tx.send((level, message));
         }),
     });
 
     let log_app = app.clone();
     let log_state = shared.clone();
     tauri::async_runtime::spawn(async move {
-        while let Some(err) = speech_err_rx.recv().await {
-            push_log(&log_app, &log_state, "error", err).await;
+        while let Some((level, message)) = speech_rx.recv().await {
+            push_log(&log_app, &log_state, level, message).await;
         }
     });
 
@@ -202,6 +256,10 @@ async fn run_supervisor(
                         let events = extract_events(&resp);
                         let mut values = extract_telemetry(&resp);
                         contract_cache.apply(&resp, &mut values);
+                        let region = values.get("shard_id").and_then(Value::as_str).and_then(shard_region);
+                        if let Some(region) = region {
+                            values.insert("shard_region".to_string(), region.into());
+                        }
 
                         state
                             .live_values
@@ -209,11 +267,8 @@ async fn run_supervisor(
                             .await
                             .extend(values.iter().map(|(k, v)| (k.clone(), v.clone())));
 
-                        let mut spoken = state.alerts.process(&values);
-                        spoken.extend(state.alerts.process_events(&events));
-                        for text in spoken {
-                            push_log(&app, &state, "info", format!("Sprachwarnung: {text}")).await;
-                        }
+                        state.alerts.process(&values);
+                        state.alerts.process_events(&events);
 
                         if last_ui_emit.elapsed() >= Duration::from_millis(250) {
                             last_ui_emit = Instant::now();
@@ -361,4 +416,18 @@ fn attach_auth<T>(req: &mut Request<T>, passphrase: &str) -> Result<(), ()> {
         .map_err(|_| ())?;
     req.metadata_mut().insert("authorization", val);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_region_from_shard_id() {
+        assert_eq!(shard_region("pub_euw1b_13459838_170"), Some("Europa"));
+        assert_eq!(shard_region("pub_use1c_1_1"), Some("USA"));
+        assert_eq!(shard_region("pub-apse2a-sc-alpha"), Some("Australien"));
+        assert_eq!(shard_region("pub-ape1a-sc-alpha"), Some("Asien"));
+        assert_eq!(shard_region(""), None);
+    }
 }

@@ -16,11 +16,15 @@ const REPEAT_PAUSE: Duration = Duration::from_secs(30);
 #[serde(default)]
 pub struct AlertRule {
     pub id: String,
+    /// Eigene Überschrift; leer = aus Auslöser und Bedingung gebildet
+    pub name: String,
     pub enabled: bool,
     pub sensor_key: String,
-    /// "below", "above" oder "equals"
+    /// "below", "above", "equals" oder "differs"; bei Ereignissen auch leer
     pub condition: String,
     pub value: String,
+    /// Nur bei Ereignissen: dieser Sensor wird mit der Bedingung verglichen.
+    pub check_key: String,
     /// Bausteine, die nacheinander gesprochen werden
     pub parts: Vec<Part>,
     /// Nur noch zum Übernehmen älterer Regeln in Bausteine
@@ -33,16 +37,20 @@ pub struct AlertRule {
 pub enum Part {
     Text(String),
     Sensor(String),
+    /// Wie `Sensor`, Sekunden werden aber als Minuten und Sekunden gesprochen.
+    Minutes(String),
 }
 
 impl Default for AlertRule {
     fn default() -> Self {
         Self {
             id: String::new(),
+            name: String::new(),
             enabled: false,
             sensor_key: String::new(),
             condition: String::new(),
             value: String::new(),
+            check_key: String::new(),
             parts: Vec::new(),
             text: String::new(),
             say_value: true,
@@ -55,6 +63,8 @@ impl Default for AlertRule {
 pub struct AlertSettings {
     /// Hauptschalter; die Testknöpfe sprechen auch, wenn er aus ist.
     pub enabled: bool,
+    /// Tastenkürzel zum Ein- und Ausschalten (Windows-Tastencodes), leer = keins
+    pub hotkey: Vec<u16>,
     /// Windows-Stimmen-ID, leer = Standardstimme
     pub voice: String,
     /// Leer = Standard-Lautsprecher
@@ -66,12 +76,15 @@ pub struct AlertSettings {
     pub defaults_added: bool,
     /// Schon angebotene Standardmeldungen: jede nur einmal, Gelöschtes bleibt gelöscht.
     pub offered_defaults: Vec<String>,
+    /// Die Standardstimme wird nur einmal gesetzt, eine spätere Wahl bleibt.
+    pub default_voice_set: bool,
 }
 
 impl Default for AlertSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            hotkey: Vec::new(),
             voice: String::new(),
             output_device: String::new(),
             volume: 1.0,
@@ -79,26 +92,25 @@ impl Default for AlertSettings {
             rules: Vec::new(),
             defaults_added: false,
             offered_defaults: Vec::new(),
+            default_voice_set: false,
         }
     }
 }
 
+/// „Josefine, weiblich“ von Phonon
+const DEFAULT_VOICE: &str = "phonon:yadpmqsHVrYC0NJp";
+
+const WELCOME: &str = "Willkommen Citizen, du bist auf einem Shard in";
+
 /// (Auslöser, Bedingung, Wert, Text, angehängter Sensor)
 const DEFAULT_RULES: &[(&str, &str, &str, &str, &str)] = &[
-    ("health", "below", "30", "Achtung, meine Gesundheit ist bei", "health"),
-    ("oxygen", "below", "30", "Der Sauerstoff wird knapp, noch", "oxygen"),
     ("thirst", "below", "20", "Achtung, Hydration unter 20 Prozent, du solltest etwas trinken.", ""),
-    ("hunger", "below", "20", "Ich habe Hunger, meine Sättigung ist bei", "hunger"),
-    ("shields", "below", "25", "Schilde schwach,", "shields"),
-    ("hull", "below", "30", "Hülle beschädigt,", "hull"),
-    ("quantum_fuel", "below", "20", "Quantumtreibstoff niedrig,", "quantum_fuel"),
     ("warn_missile", "differs", "Ruhig", "Achtung, Rakete!", ""),
     ("warn_hit", "differs", "Ruhig", "Wir werden beschossen.", ""),
     ("event:quantum_start", "", "", "Quantumreise gestartet. Ankunft in", "quantum_eta"),
     ("event:quantum_end", "", "", "Quantumreise beendet.", ""),
-    ("event:ingame", "", "", "Willkommen Citizen, du bist auf Shard", "shard_id"),
+    ("event:ingame", "", "", WELCOME, "shard_region"),
     ("event:enter_seat", "", "", "Willkommen an Bord.", ""),
-    ("event:death", "", "", "Du bist gestorben.", ""),
 ];
 
 fn default_parts(text: &str, sensor: &str) -> Vec<Part> {
@@ -148,14 +160,22 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
             .filter(|key| key != "event:ingame")
             .collect();
     }
-    // Die unveränderte Begrüßung beim Spawnen wird von der neuen abgelöst.
+    // Früher mitgelieferte Meldungen, die es nicht mehr gibt, verschwinden; eigene bleiben.
     let before = settings.rules.len();
-    settings
-        .rules
-        .retain(|r| !(r.id == "default-event:spawn" && r.text == "Willkommen im Verse."));
+    settings.rules.retain(|r| {
+        r.id
+            .strip_prefix("default-")
+            .is_none_or(|key| DEFAULT_RULES.iter().any(|d| d.0 == key))
+    });
     changed |= before != settings.rules.len();
     for rule in &mut settings.rules {
         changed |= migrate_rule(rule);
+        // Die unveränderte Begrüßung nennt jetzt die Region statt der ganzen Shard-ID.
+        let old_welcome = default_parts("Willkommen Citizen, du bist auf Shard", "shard_id");
+        if rule.id == "default-event:ingame" && rule.parts == old_welcome {
+            rule.parts = default_parts(WELCOME, "shard_region");
+            changed = true;
+        }
     }
     for &(sensor_key, condition, value, text, append) in DEFAULT_RULES {
         if settings.offered_defaults.iter().any(|k| k == sensor_key) {
@@ -178,6 +198,26 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
         });
     }
     settings.defaults_added = true;
+    // "Fast beendet" zeigt seine Sekunden jetzt an und lässt sie ändern.
+    for rule in &mut settings.rules {
+        if rule.sensor_key == QUANTUM_END && rule.condition.is_empty() {
+            rule.check_key = "quantum_eta".into();
+            rule.condition = "below".into();
+            rule.value = ARRIVAL_SECONDS.to_string();
+            changed = true;
+        }
+    }
+    // Piper-Stimmen gibt es nicht mehr.
+    if settings.voice.starts_with("piper:") {
+        settings.voice.clear();
+        settings.default_voice_set = false;
+        changed = true;
+    }
+    if cfg!(phonon_bundled) && !settings.default_voice_set {
+        settings.voice = DEFAULT_VOICE.into();
+        settings.default_voice_set = true;
+        changed = true;
+    }
     changed
 }
 
@@ -207,6 +247,8 @@ fn condition_met(rule: &AlertRule, current: &Value) -> bool {
             _ => false,
         },
         "differs" => match current {
+            Value::Bool(b) => parse_bool(&rule.value).is_some_and(|v| v != *b),
+            Value::Number(n) => parse_number(&rule.value).is_some_and(|v| n.as_f64() != Some(v)),
             Value::String(s) => s.to_lowercase() != rule.value.trim().to_lowercase(),
             _ => false,
         },
@@ -244,13 +286,32 @@ fn spoken_value(key: &str, values: &HashMap<String, Value>) -> String {
     }
 }
 
+/// 266 → "4 Minuten und 26 Sekunden"
+fn spoken_minutes(seconds: f64) -> String {
+    let total = seconds.round().max(0.0) as u64;
+    let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let (min, sec) = (total / 60, total % 60);
+    let seconds = count(sec, "Sekunde", "Sekunden");
+    match (min, sec) {
+        (0, _) => seconds,
+        (_, 0) => count(min, "Minute", "Minuten"),
+        _ => format!("{} und {seconds}", count(min, "Minute", "Minuten")),
+    }
+}
+
 /// Setzt die Bausteine mit den zuletzt bekannten Werten zu einem Satz zusammen.
 fn render(rule: &AlertRule, values: &HashMap<String, Value>) -> String {
     let mut out = String::new();
     for part in &rule.parts {
         let piece = match part {
             Part::Text(t) => t.trim().to_string(),
+            // Noch nicht ausgewählte Bausteine bleiben stumm.
+            Part::Sensor(key) | Part::Minutes(key) if key.is_empty() => String::new(),
             Part::Sensor(key) => spoken_value(key, values),
+            Part::Minutes(key) => values
+                .get(key)
+                .and_then(Value::as_f64)
+                .map_or_else(|| spoken_value(key, values), spoken_minutes),
         };
         if piece.is_empty() {
             continue;
@@ -276,19 +337,26 @@ fn texts_for_events(
                 r.enabled && r.sensor_key.strip_prefix("event:") == Some(*event)
             })
         })
+        // Mit Bedingung zählt das Ereignis nur, wenn der gewählte Wert gerade passt.
+        .filter(|r| {
+            r.condition.is_empty()
+                || r.check_key.is_empty()
+                || values.get(&r.check_key).is_some_and(|v| condition_met(r, v))
+        })
         .map(|r| render(r, values))
         .filter(|text| !text.is_empty())
         .collect()
 }
 
-/// So viele Sekunden vor der Ankunft gilt die Quantumreise als beendet.
+/// Vorgabe, wie viele Sekunden vor der Ankunft "fast beendet" gemeldet wird.
 const ARRIVAL_SECONDS: f64 = 5.0;
+/// Dieses Ereignis hat keinen festen Zeitpunkt, es folgt der Bedingung der Regel.
+const QUANTUM_END: &str = "event:quantum_end";
 
-/// Meldet Start und Ende einer Quantumreise je einmal pro Flug.
+/// Meldet den Start einer Quantumreise einmal pro Flug.
 #[derive(Default)]
 struct QuantumTrip {
     started: bool,
-    ended: bool,
 }
 
 impl QuantumTrip {
@@ -303,11 +371,6 @@ impl QuantumTrip {
         if !self.started && eta > ARRIVAL_SECONDS {
             self.started = true;
             return Some("quantum_start");
-        }
-        // Ohne gesehenen Start (App mitten im Flug geöffnet) wird auch das Ende gemeldet.
-        if !self.ended && eta > 0.0 && eta <= ARRIVAL_SECONDS {
-            self.ended = true;
-            return Some("quantum_end");
         }
         None
     }
@@ -346,6 +409,7 @@ impl AlertEngine {
             events.push("ingame");
         }
         let mut out = texts_for_events(rules, &events, &self.latest);
+        out.extend(self.quantum_end(rules, values));
         for rule in rules.iter().filter(|r| r.enabled) {
             // Fehlt der Wert in diesem Paket, bleibt der bisherige Zustand.
             let Some(current) = values.get(&rule.sensor_key) else {
@@ -362,6 +426,35 @@ impl AlertEngine {
             if !state.active && !paused {
                 state.active = true;
                 state.last_fired = Some(now);
+                let text = render(rule, &self.latest);
+                if !text.is_empty() {
+                    out.push(text);
+                }
+            }
+        }
+        out
+    }
+
+    /// "Fast beendet": einmal je Flug, sobald die Bedingung der Regel erfüllt ist.
+    fn quantum_end(&mut self, rules: &[AlertRule], values: &HashMap<String, Value>) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(flight) = values.get("quantum_state").map(|s| s.as_str() == Some("Quantumflug"))
+        else {
+            return out;
+        };
+        for rule in rules.iter().filter(|r| r.enabled && r.sensor_key == QUANTUM_END) {
+            let state = self.states.entry(rule.id.clone()).or_default();
+            if !flight {
+                state.active = false;
+                continue;
+            }
+            // Eine Restzeit von 0 heißt "noch nicht berechnet" und zählt nicht.
+            let met = values.get(&rule.check_key).is_some_and(|v| {
+                (rule.check_key != "quantum_eta" || v.as_f64().is_some_and(|n| n > 0.0))
+                    && condition_met(rule, v)
+            });
+            if met && !state.active {
+                state.active = true;
                 let text = render(rule, &self.latest);
                 if !text.is_empty() {
                     out.push(text);
@@ -395,15 +488,21 @@ pub struct AlertManager {
     settings: Mutex<AlertSettings>,
     engine: Mutex<AlertEngine>,
     speech_tx: SyncSender<SpeechJob>,
+    log: Logger,
 }
+
+/// Nimmt Stufe und Text für das Protokoll entgegen.
+type Logger = Arc<dyn Fn(&'static str, String) + Send + Sync>;
 
 fn settings_path() -> PathBuf {
     crate::config::config_file_path().with_file_name("alerts.json")
 }
 
 impl AlertManager {
-    /// `on_error` bekommt Fehler der Sprachausgabe für das Protokoll.
-    pub fn new(on_error: impl Fn(String) + Send + 'static) -> Arc<Self> {
+    /// `log` bekommt jede Ansage und jeden Fehler der Sprachausgabe.
+    pub fn new(log: impl Fn(&'static str, String) + Send + Sync + 'static) -> Arc<Self> {
+        let log: Logger = Arc::new(log);
+        let thread_log = log.clone();
         // Eine unlesbare Datei wird nicht mit Standardwerten überschrieben.
         let stored = std::fs::read_to_string(settings_path()).ok();
         let parsed: Option<AlertSettings> =
@@ -416,10 +515,16 @@ impl AlertManager {
         let (speech_tx, speech_rx) = sync_channel::<SpeechJob>(8);
         std::thread::spawn(move || {
             for job in speech_rx {
-                let result = windows_tts::synthesize(&job.text, &job.voice, job.volume, job.rate)
-                    .and_then(|wav| crate::audio::play(wav, &job.output_device));
+                // Windows rechnet die Lautstärke selbst ein, bei Phonon macht es die Ausgabe.
+                let result = if let Some(voice) = job.voice.strip_prefix(crate::phonon::PREFIX) {
+                    crate::phonon::synthesize(&job.text, voice)
+                        .and_then(|wav| crate::audio::play(wav, &job.output_device, job.volume))
+                } else {
+                    windows_tts::synthesize(&job.text, &job.voice, job.volume, job.rate)
+                        .and_then(|wav| crate::audio::play(wav, &job.output_device, 1.0))
+                };
                 if let Err(err) = result {
-                    on_error(format!("Sprachwarnung: {err}"));
+                    thread_log("error", format!("Sprachausgabe: {err}"));
                 }
             }
         });
@@ -428,6 +533,7 @@ impl AlertManager {
             settings: Mutex::new(settings),
             engine: Mutex::new(AlertEngine::default()),
             speech_tx,
+            log,
         });
         if upgraded && writable {
             // Scheitert das Speichern, werden sie beim nächsten Start erneut ergänzt.
@@ -452,6 +558,22 @@ impl AlertManager {
         Ok(())
     }
 
+    pub fn hotkey(&self) -> Vec<u16> {
+        self.settings.lock().unwrap().hotkey.clone()
+    }
+
+    /// Schaltet die Sprachansage und sagt den neuen Stand an.
+    pub fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        let mut settings = self.settings();
+        settings.enabled = enabled;
+        self.save(settings)?;
+        self.speak(if enabled {
+            "Sprachansage aktiviert"
+        } else {
+            "Sprachansage deaktiviert"
+        })
+    }
+
     pub fn speak(&self, text: &str) -> Result<(), String> {
         let s = self.settings();
         self.speech_tx
@@ -462,23 +584,25 @@ impl AlertManager {
                 volume: s.volume,
                 rate: s.rate,
             })
-            .map_err(|_| "Sprachausgabe ist noch beschäftigt.".to_string())
+            .map_err(|_| {
+                (self.log)("warn", format!("Nicht gesprochen, Sprachausgabe beschäftigt: {text}"));
+                "Sprachausgabe ist noch beschäftigt.".to_string()
+            })?;
+        (self.log)("info", format!("Sprachausgabe: {text}"));
+        Ok(())
     }
 
     /// Prüft neue Telemetriewerte und liest fällige Meldungen vor.
     pub fn process(&self, values: &HashMap<String, Value>) -> Vec<String> {
         let settings = self.settings();
-        if !settings.enabled {
-            let mut engine = self.engine.lock().unwrap();
-            engine.remember(values);
-            engine.reset();
-            return Vec::new();
-        }
         let due = self
             .engine
             .lock()
             .unwrap()
             .evaluate(&settings.rules, values, Instant::now());
+        if !settings.enabled {
+            return Vec::new();
+        }
         for text in &due {
             let _ = self.speak(text);
         }
@@ -510,8 +634,9 @@ impl AlertManager {
         let mut values = self.engine.lock().unwrap().latest.clone();
         // Ohne laufendes Spiel dient der Schwellwert als Beispiel.
         if let Some(limit) = parse_number(&rule.value) {
+            let key = if rule.check_key.is_empty() { &rule.sensor_key } else { &rule.check_key };
             values
-                .entry(rule.sensor_key.clone())
+                .entry(key.clone())
                 .or_insert_with(|| limit.into());
         }
         let text = render(rule, &values);
@@ -691,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_replaces_spawn_welcome_and_converts_old_rules() {
+    fn upgrade_drops_old_defaults_and_converts_old_rules() {
         let old = |id: &str, key: &str, text: &str, say_value: bool| AlertRule {
             id: id.into(),
             sensor_key: key.into(),
@@ -702,7 +827,7 @@ mod tests {
         let mut s = AlertSettings {
             defaults_added: true,
             rules: vec![
-                old("default-event:spawn", "event:spawn", "Willkommen im Verse.", false),
+                old("default-hull", "hull", "Hülle beschädigt,", true),
                 old("a", "hunger", "nahrung bei ", true),
                 old("b", "thirst", "Durst {wert} jetzt", false),
             ],
@@ -721,6 +846,19 @@ mod tests {
             ]
         );
         assert!(!upgrade(&mut s));
+    }
+
+    #[test]
+    fn upgrades_unchanged_welcome_to_region() {
+        let mut s = AlertSettings::default();
+        s.rules.push(AlertRule {
+            id: "default-event:ingame".into(),
+            sensor_key: "event:ingame".into(),
+            parts: default_parts("Willkommen Citizen, du bist auf Shard", "shard_id"),
+            ..AlertRule::default()
+        });
+        upgrade(&mut s);
+        assert_eq!(s.rules[0].parts, default_parts(WELCOME, "shard_region"));
     }
 
     #[test]
@@ -757,7 +895,8 @@ mod tests {
     fn announces_quantum_start_and_arrival_once_per_trip() {
         let mut start = rule("event:quantum_start", "", "", "Ankunft in");
         start.parts.push(Part::Sensor("quantum_eta".into()));
-        let mut end = rule("event:quantum_end", "", "", "Quantumreise beendet.");
+        let mut end = rule("event:quantum_end", "below", "5", "Quantumreise beendet.");
+        end.check_key = "quantum_eta".into();
         end.id = "r2".into();
         let rules = [start, end];
         let mut engine = AlertEngine::default();
@@ -776,6 +915,61 @@ mod tests {
         assert!(frame("Quantumflug", 2.0).is_empty());
         frame("Abkühlen", 0.0);
         assert_eq!(frame("Quantumflug", 10.0), vec!["Ankunft in 10 Sekunden"]);
+    }
+
+    #[test]
+    fn quantum_end_follows_own_seconds() {
+        let mut end = rule("event:quantum_end", "below", "10", "Gleich da");
+        end.check_key = "quantum_eta".into();
+        let rules = [end];
+        let mut engine = AlertEngine::default();
+        let t = Instant::now();
+        let mut frame = |eta: f64| {
+            let v = HashMap::from([
+                ("quantum_state".to_string(), json!("Quantumflug")),
+                ("quantum_eta".to_string(), json!(eta)),
+            ]);
+            engine.evaluate(&rules, &v, t).len()
+        };
+        assert_eq!([frame(0.0), frame(12.0), frame(9.8), frame(4.0)], [0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn event_condition_filters_by_chosen_sensor() {
+        let mut r = rule("event:enter_seat", "below", "50", "Du bist verletzt");
+        r.check_key = "health".into();
+        let rules = [r];
+        assert!(texts_for_events(&rules, &["enter_seat"], &values("health", json!(90.0))).is_empty());
+        assert_eq!(texts_for_events(&rules, &["enter_seat"], &values("health", json!(30.0))).len(), 1);
+    }
+
+    #[test]
+    fn upgrade_shows_quantum_seconds() {
+        let mut s = AlertSettings::default();
+        upgrade(&mut s);
+        let end = s.rules.iter().find(|r| r.sensor_key == QUANTUM_END).unwrap();
+        assert_eq!(
+            (end.check_key.as_str(), end.condition.as_str(), end.value.as_str()),
+            ("quantum_eta", "below", "5")
+        );
+        assert!(!upgrade(&mut s));
+    }
+
+    #[test]
+    fn speaks_seconds_as_minutes() {
+        assert_eq!(spoken_minutes(266.2), "4 Minuten und 26 Sekunden");
+        assert_eq!(spoken_minutes(61.0), "1 Minute und 1 Sekunde");
+        assert_eq!(spoken_minutes(120.0), "2 Minuten");
+        assert_eq!(spoken_minutes(42.0), "42 Sekunden");
+        let part: Part = serde_json::from_str(r#"{"kind":"minutes","value":"quantum_eta"}"#).unwrap();
+        assert_eq!(part, Part::Minutes("quantum_eta".into()));
+    }
+
+    #[test]
+    fn differs_works_for_switches() {
+        let r = rule("lights", "differs", "an", "x");
+        assert!(condition_met(&r, &json!(false)));
+        assert!(!condition_met(&r, &json!(true)));
     }
 
     #[test]

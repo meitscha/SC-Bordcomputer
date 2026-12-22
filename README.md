@@ -1,6 +1,6 @@
 # SC Bordcomputer
 
-Windows-App, die die **Star Citizen 5.0 Game Telemetry** liest und Warnungen und Meldungen mit der **Windows-Sprachausgabe** ansagt. Alles läuft lokal auf dem PC.
+Windows-App, die die **Star Citizen 5.0 Game Telemetry** liest und Warnungen und Meldungen **vollautomatisch** mit der **Windows-Sprachausgabe** ansagt. Alles läuft lokal auf dem PC; Internet braucht nur die Prüfung auf eine neue Version.
 
 Inoffizielles Fanprojekt, nicht mit Cloud Imperium Games verbunden.
 
@@ -11,9 +11,14 @@ Die fertige `sc-bordcomputer.exe` liegt unter **Releases**. Sie ist nicht signie
 ## Funktionen
 
 - **Warnungen aus Bausteinen:** Auslöser (Sensor oder Ereignis) wählen und den Satz aus Text- und Sensor-Bausteinen zusammensetzen.
-- **Standardmeldungen:** u. a. Begrüßung mit Shard-ID, Durst, Hunger, Schilde, Beschuss, Rakete und Quantumreise.
+- **Standardmeldungen:** Begrüßung mit Shard-ID, Sitz betreten, Quantumreise (Start und kurz vor Ankunft), Beschuss, Rakete und Durst.
 - **Sensoren:** alle Werte aus dem Spiel mit Live-Anzeige und Suche.
-- **Stimme:** Windows-Stimme, Lautsprecher, Lautstärke und Tempo wählbar.
+- **Stimme:** Windows-Stimmen oder die eingebauten Phonon-Stimmen; Ein/Aus auch per Tastenkürzel oder Menü neben der Uhr, Lautsprecher, Lautstärke und Tempo wählbar.
+- **Programm:** Autostart mit Windows; beim Minimieren bleibt nur das Symbol neben der Uhr; Prüfung auf neue Versionen über dieses Symbol.
+
+## Mitgelieferte Stimmen
+
+Die fertige App kann **Phonon 40m German** von [Gradium](https://huggingface.co/gradium/phonon-40m-de) und 13 deutsche Stimmen aus [phonon-voices](https://huggingface.co/gradium/phonon-voices) enthalten, beides unverändert. Das Modell steht unter [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), die Stimmen laut Anbieterseite unter Apache 2.0; zusammen also **nur nicht kommerzielle Nutzung**. Die Modelldateien liegen nicht in diesem Repository; wer selbst baut, legt `config.json`, `tokenizer.json`, `default-voice.safetensors` und `model.q8.gguf` in den Ordner `phonon-modell` und die 13 Stimmdateien in `phonon-modell/voices`. Laufzeit: [ptts](https://github.com/gradium-ai/xn-ptts) (MIT/Apache-2.0).
 
 ## Erste Schritte
 
