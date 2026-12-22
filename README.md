@@ -1,6 +1,6 @@
 # SC Bordcomputer
 
-Windows-App, die die **Star Citizen 5.0 Game Telemetry** liest und Warnungen und Meldungen **vollautomatisch** mit der **Windows-Sprachausgabe** ansagt. Alles läuft lokal auf dem PC;
+Windows-App, die die **Star Citizen 5.0 Game Telemetry** liest und Warnungen und Meldungen **vollautomatisch** mit der **Windows-Sprachausgabe** ansagt. Alles läuft lokal auf dem PC.
 
 Inoffizielles Fanprojekt, nicht mit Cloud Imperium Games verbunden.
 
