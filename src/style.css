@@ -1042,20 +1042,6 @@ body {
 }
 
 /* Grenzwert in der Ansage-Zeile: gestrichelt, weil er nicht gesprochen wird. */
-.part-limit {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  border-style: dashed;
-  font-size: 12.5px;
-  color: var(--text-muted);
-}
-
-
-.part-limit .alert-now {
-  display: none;
-}
-
 /* Auslöser, Bedingung und Ansage als eigene Abschnitte. */
 .alert-body .alert-line {
   padding: 8px 12px 10px;
@@ -1098,4 +1084,3 @@ body {
 
 .alert-parts .part-text::before { content: "Text"; }
 .alert-parts .part-sensor::before { content: "Sensor"; }
-.alert-parts .part-limit::before { content: "Grenze"; }

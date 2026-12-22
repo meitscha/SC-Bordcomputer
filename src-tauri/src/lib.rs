@@ -9,6 +9,8 @@ mod phonon;
 #[allow(dead_code)]
 mod sensors;
 mod splash;
+#[cfg(windows)]
+mod tray_menu;
 mod update;
 
 use alerts::{windows_tts, AlertRule, AlertSettings, VoiceDto};
@@ -218,6 +220,8 @@ pub fn run() {
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .show_menu_on_left_click(false)
+                // Windows: Das Menü öffnet `tray_menu`, sonst verdeckt es die Taskleiste.
+                .show_menu_on_right_click(cfg!(not(windows)))
                 .tooltip("SC Bordcomputer");
             if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
@@ -234,7 +238,17 @@ pub fn run() {
                     }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
+                .on_tray_icon_event(move |tray, event| {
+                    #[cfg(windows)]
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Right,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        tray_menu::show(tray, &menu);
+                        return;
+                    }
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,

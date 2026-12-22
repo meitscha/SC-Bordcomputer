@@ -249,6 +249,7 @@ $("btn-detect-passphrase").addEventListener("click", async () => {
   if (res.passphrase) {
     $<HTMLInputElement>("cfg-passphrase").value = res.passphrase;
     fb.textContent = `Passphrase automatisch erkannt aus: ${res.source ?? "Konfiguration"}`;
+    await saveConnection();
   } else {
     fb.className = "detect-feedback is-warn";
     fb.textContent = "Keine Passphrase gefunden. Bitte manuell eintragen.";
@@ -269,16 +270,24 @@ $("btn-clear-logs").addEventListener("click", async () => {
   renderLogs();
 });
 
-$("btn-save-connect").addEventListener("click", async () => {
+// Die Verbindung speichert sich selbst, sobald ein Feld geändert ist (Enter oder Wegklicken).
+async function saveConnection() {
   const cfg = readConfigForm();
+  const old = state.config!;
+  if (cfg.game_host === old.game_host && cfg.game_port === old.game_port && cfg.passphrase === old.passphrase) return;
   state.config = cfg;
   try {
     await invoke("save_and_connect", { config: cfg });
     $("footer-status").textContent = "Einstellungen gespeichert.";
   } catch (err) {
+    state.config = old;
     $("footer-status").textContent = `Fehler: ${err}`;
   }
-});
+}
+
+for (const id of ["cfg-game-host", "cfg-game-port", "cfg-passphrase"]) {
+  $(id).addEventListener("change", saveConnection);
+}
 
 async function initAutostart() {
   const box = $<HTMLInputElement>("cfg-autostart");

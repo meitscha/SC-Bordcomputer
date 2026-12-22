@@ -15,7 +15,7 @@ interface AlertRule {
 }
 
 interface Part {
-  kind: "text" | "sensor" | "minutes" | "limit";
+  kind: "text" | "sensor" | "minutes";
   value: string;
 }
 
@@ -220,8 +220,7 @@ function sensorPicker(selected: string, onPick: (key: string) => void, options =
 }
 
 // Bausteine: Text- und Sensor-Kästchen, die nacheinander gesprochen werden.
-// `limit` liefert das Grenzwert-Feld, das bei Sensorwarnungen mit in der Ansage-Zeile steht.
-function partsEditor(rule: AlertRule, limit: () => HTMLElement | null) {
+function partsEditor(rule: AlertRule) {
   const box = document.createElement("div");
   box.className = "alert-parts";
   const readings = sensors.filter((s) => !isEvent(s.key));
@@ -236,17 +235,9 @@ function partsEditor(rule: AlertRule, limit: () => HTMLElement | null) {
   };
 
   const render = () => {
-    const value = limit();
     const blocks = rule.parts.map((part) => {
       const block = document.createElement("div");
       block.className = `part part-${part.kind === "text" ? "text" : "sensor"}`;
-      if (part.kind === "limit") {
-        // Grenze und Ansage in einem: Die Zahl löst aus und wird gesprochen.
-        block.className = "part part-limit";
-        block.title = "Ab diesem Wert wird angesagt. Die Zahl wird mitgesprochen.";
-        if (value) block.append(value, spokenUnit(part.value));
-        return block;
-      }
       if (part.kind === "text") {
         const input = document.createElement("input");
         input.type = "text";
@@ -320,21 +311,17 @@ function partsEditor(rule: AlertRule, limit: () => HTMLElement | null) {
   return { box, render };
 }
 
-// Bei Werten, die normal bei 100 % stehen, wird die Grenze gesprochen. Alle anderen
-// (FPS, Ping, Temperatur …) sagen den aktuellen Wert, die Grenze steht dann oben.
-const speaksLimit = (key: string) => FULL_BY_DEFAULT.includes(key);
-
-// Sensorwarnungen bringen Textfeld und bei Zahlenwerten Grenze oder Sensor gleich mit.
+// Sensorwarnungen bringen Textfeld und bei Zahlenwerten den Sensor gleich mit.
 function defaultParts(rule: AlertRule, before: string) {
   const key = isEvent(rule.sensor_key) ? "" : rule.sensor_key;
-  rule.parts = rule.parts.filter((p) => p.kind !== "limit" && (p.kind === "text" || p.value !== before));
+  rule.parts = rule.parts.filter((p) => p.kind === "text" || p.value !== before);
   if (!key) return;
   // Leere Sensor-Kästchen fallen weg.
   rule.parts = rule.parts.filter((p) => p.kind === "text" || p.value);
   if (!rule.parts.some((p) => p.kind === "text")) rule.parts.unshift({ kind: "text", value: "" });
   // Werte mit fester Auswahl (z. B. Ruhig/Alarm) behalten die Auswahl in der Bedingung.
-  if (!sensors.find((s) => s.key === key)?.options?.length) {
-    rule.parts.push({ kind: speaksLimit(key) ? "limit" : "sensor", value: key });
+  if (!sensors.find((s) => s.key === key)?.options?.length && !rule.parts.some((p) => p.value === key)) {
+    rule.parts.push({ kind: "sensor", value: key });
   }
 }
 
@@ -342,48 +329,6 @@ const QUANTUM_END = "event:quantum_end";
 const openRules = new Set<string>();
 
 const sensorName = (key: string) => sensors.find((s) => s.key === key)?.name_de ?? key;
-
-// Ältere Warnungen auf das Grenzfeld in der Ansage umstellen: Gesprochen wird die
-// eingestellte Grenze, nicht der aktuelle Wert.
-function addMissingLimits(): boolean {
-  let changed = false;
-  for (const rule of settings.rules) {
-    const sensor = sensors.find((s) => s.key === rule.sensor_key);
-    if (!sensor || isEvent(sensor.key) || sensor.options?.length) continue;
-    if (rule.condition !== "below" && rule.condition !== "above") continue;
-    if (!speaksLimit(sensor.key)) {
-      // Schon mit Grenze in der Ansage gebaut: Dort steht jetzt der aktuelle Wert.
-      const at = rule.parts.findIndex((p) => p.kind === "limit");
-      if (at < 0) continue;
-      const has = rule.parts.some((p) => p.kind === "sensor" && p.value === sensor.key);
-      rule.parts.splice(at, 1, ...(has ? [] : [{ kind: "sensor", value: sensor.key } as Part]));
-      changed = true;
-      continue;
-    }
-    if (rule.parts.some((p) => p.kind === "limit")) continue;
-    const limit: Part = { kind: "limit", value: sensor.key };
-    const own = rule.parts.findIndex((p) => p.kind === "sensor" && p.value === sensor.key);
-    // Die Grenze, die schon im Satz steht: "… unter 20 Prozent, …" (die Einheit bleibt Text)
-    const written = /^-?\d+([.,]\d+)?$/.test(rule.value.trim())
-      ? new RegExp(`(?<![\\d.,])${rule.value.trim().replace(".", "\\.")}(?![\\d]|[.,]\\d)`)
-      : null;
-    const at = rule.parts.findIndex((p) => p.kind === "text" && written?.test(p.value));
-    if (own >= 0) {
-      rule.parts[own] = limit;
-    } else if (at >= 0) {
-      const [before, after] = rule.parts[at].value.split(written!).filter((_, i, all) => i === 0 || i === all.length - 1);
-      const pieces: Part[] = [{ kind: "text", value: before.trim() }, limit];
-      if (after.trim()) pieces.push({ kind: "text", value: after.trim() });
-      rule.parts.splice(at, 1, ...pieces);
-    } else if (rule.parts.length === 1 && rule.parts[0].kind === "text" && rule.parts[0].value.trim() && !/\d/.test(rule.parts[0].value)) {
-      rule.parts.push(limit);
-    } else {
-      continue;
-    }
-    changed = true;
-  }
-  return changed;
-}
 
 // Kurzfassung für die zugeklappte Zeile.
 function summary(rule: AlertRule): { title: string; text: string } {
@@ -400,7 +345,6 @@ function summary(rule: AlertRule): { title: string; text: string } {
   const text = rule.parts
     .map((p) => {
       if (p.kind === "text") return p.value;
-      if (p.kind === "limit") return rule.value && `${rule.value} ${spokenUnit(p.value)}`.trim();
       return p.value && `[${sensorName(p.value)}]`;
     })
     .filter(Boolean)
@@ -553,8 +497,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
   });
 
   const conditionLine = document.createElement("div");
-  let limit: HTMLElement | null = null;
-  const parts = partsEditor(rule, () => limit);
+  const parts = partsEditor(rule);
   // Ereignisse vergleichen mit einem frei gewählten Sensor, Sensorwarnungen mit sich selbst.
   const showCondition = () => {
     const event = isEvent(rule.sensor_key);
@@ -597,7 +540,11 @@ function ruleRow(rule: AlertRule): HTMLElement {
         now.dataset.alertSensor = key;
         now.textContent = formatValue(key, liveValues[key]);
       }
-      value.replaceChildren(field, now);
+      const hint = document.createElement("small");
+      hint.className = "alert-now";
+      hint.textContent = "Bei diesem Wert wird ausgelöst.";
+      // Bei fester Auswahl (z. B. Ruhig/Alarm) erklärt sich das Feld selbst.
+      value.replaceChildren(field, ...(known.length ? [] : [hint]), now);
     };
 
     const check = sensorPicker(
@@ -625,9 +572,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
     });
     showValue();
 
-    const inline = !event && rule.parts.some((p) => p.kind === "limit");
-    const fields = event ? [check, condition, value] : inline ? [condition] : [condition, value];
-    limit = inline ? value : null;
+    const fields = event ? [check, condition, value] : [condition, value];
     // Ohne Bedingung steht beim Ereignis nur die Auswahl "immer" da.
     conditionLine.replaceChildren(field(quantumEnd ? "Auslösen, wenn" : event ? "Nur wenn" : "Wenn der Wert", ...fields));
     parts.render();
@@ -876,15 +821,13 @@ export async function initAlerts(sensorList: SensorInfo[]) {
       sensor_key: "",
       condition: "",
       value: "",
-      // Das Grenzfeld steht gleich in der Ansage, auch bevor ein Auslöser gewählt ist.
-      parts: [{ kind: "text", value: "" }, { kind: "limit", value: "" }],
+      parts: [{ kind: "text", value: "" }],
     });
     renderRules();
     $("list-alerts").scrollTop = 0;
     save();
   });
 
-  if (addMissingLimits()) save();
   renderRules();
 
   await listen<Record<string, unknown>>("bridge://telemetry", (ev) => {

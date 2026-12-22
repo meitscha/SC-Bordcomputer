@@ -115,8 +115,8 @@ fn welcome_parts() -> Vec<Part> {
 /// (Auslöser, Bedingung, Wert, Text, angehängter Sensor)
 const DEFAULT_RULES: &[(&str, &str, &str, &str, &str)] = &[
     ("event:ingame", "", "", WELCOME, "shard_region"),
-    ("health", "below", "20", "Leben unter {grenze} Prozent", "health"),
-    ("thirst", "below", "20", "Achtung, Hydration unter {grenze} Prozent, du solltest etwas trinken.", "thirst"),
+    ("health", "below", "20", "Leben bei {wert} Prozent", "health"),
+    ("thirst", "below", "20", "Achtung, Hydration bei {wert} Prozent, du solltest etwas trinken.", "thirst"),
     ("warn_missile", "differs", "Ruhig", "Achtung, Rakete!", ""),
     ("warn_hit", "differs", "Ruhig", "Wir werden beschossen.", ""),
     ("event:quantum_start", "", "", "Quantumreise gestartet. Ankunft in", "quantum_eta"),
@@ -124,9 +124,9 @@ const DEFAULT_RULES: &[(&str, &str, &str, &str, &str)] = &[
 ];
 
 fn default_parts(text: &str, sensor: &str) -> Vec<Part> {
-    // {grenze} steht für das Feld mit der eingestellten Grenze.
-    if let Some((before, after)) = text.split_once("{grenze}") {
-        let mut parts = vec![Part::Text(before.trim().into()), Part::Limit(sensor.into())];
+    // {wert} steht für den aktuellen Sensorwert mitten im Satz.
+    if let Some((before, after)) = text.split_once("{wert}") {
+        let mut parts = vec![Part::Text(before.trim().into()), Part::Sensor(sensor.into())];
         if !after.trim().is_empty() {
             parts.push(Part::Text(after.trim().into()));
         }
@@ -167,6 +167,21 @@ fn migrate_rule(rule: &mut AlertRule) -> bool {
     true
 }
 
+/// Früher stand die Grenze in der Ansage, jetzt wird dort der aktuelle Wert gesprochen.
+fn speak_current_value(rule: &mut AlertRule) -> bool {
+    let Some(at) = rule.parts.iter().position(|p| matches!(p, Part::Limit(_))) else {
+        return false;
+    };
+    let Part::Limit(key) = rule.parts.remove(at) else {
+        return false;
+    };
+    let sensor = Part::Sensor(key);
+    if !rule.parts.contains(&sensor) {
+        rule.parts.insert(at, sensor);
+    }
+    true
+}
+
 /// Übernimmt ältere Regeln und ergänzt neue Standardmeldungen je einmal.
 fn upgrade(settings: &mut AlertSettings) -> bool {
     let mut changed = false;
@@ -189,6 +204,7 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
     changed |= before != settings.rules.len();
     for rule in &mut settings.rules {
         changed |= migrate_rule(rule);
+        changed |= speak_current_value(rule);
         // Die unveränderte Begrüßung nennt jetzt die Region statt der ganzen Shard-ID.
         let old_welcome = default_parts("Willkommen Citizen, du bist auf Shard", "shard_id");
         if rule.id == "default-event:ingame" && rule.parts == old_welcome {
@@ -343,12 +359,7 @@ fn render(rule: &AlertRule, values: &HashMap<String, Value>) -> String {
             Part::Text(t) => t.trim().to_string(),
             // Noch nicht ausgewählte Bausteine bleiben stumm.
             Part::Sensor(key) | Part::Minutes(key) if key.is_empty() => String::new(),
-            Part::Sensor(key) => spoken_value(key, values),
-            Part::Limit(_) if rule.value.trim().is_empty() => String::new(),
-            Part::Limit(key) => {
-                let limit = Value::String(rule.value.trim().to_string());
-                spoken_value(key, &HashMap::from([(key.clone(), limit)]))
-            }
+            Part::Sensor(key) | Part::Limit(key) => spoken_value(key, values),
             Part::Minutes(key) => values
                 .get(key)
                 .and_then(Value::as_f64)
@@ -823,28 +834,27 @@ mod tests {
     }
 
     #[test]
-    fn limit_block_speaks_the_threshold_not_the_current_value() {
-        let mut r = rule("health", "below", "50", "Leben unter");
+    fn old_limit_blocks_become_the_current_value() {
+        let mut r = rule("health", "below", "50", "Leben bei");
         r.parts.push(Part::Limit("health".into()));
+        assert!(speak_current_value(&mut r));
         let v = HashMap::from([("health".to_string(), json!(47.0))]);
-        assert_eq!(render(&r, &v), "Leben unter 50");
+        assert_eq!(render(&r, &v), "Leben bei 47");
+        r.parts.push(Part::Limit("health".into()));
+        assert!(speak_current_value(&mut r));
+        assert_eq!(r.parts.len(), 2);
     }
 
     #[test]
-    fn preview_without_game_keeps_the_limit_but_not_sensor_values() {
-        let mut r = rule("health", "below", "20", "Leben unter");
-        r.parts.push(Part::Limit("health".into()));
-        r.parts.push(Part::Text(", aktuell".into()));
+    fn preview_without_game_says_not_available() {
+        let mut r = rule("health", "below", "20", "Leben bei");
         r.parts.push(Part::Sensor("health".into()));
         let menu = HashMap::from([
             ("game_state".to_string(), json!("Menü")),
             ("health".to_string(), json!(90.0)),
         ]);
         for latest in [HashMap::new(), menu] {
-            assert_eq!(
-                render(&r, &preview_values(&latest)),
-                "Leben unter 20, aktuell nicht verfügbar"
-            );
+            assert_eq!(render(&r, &preview_values(&latest)), "Leben bei nicht verfügbar");
         }
     }
 
@@ -981,7 +991,7 @@ mod tests {
             ("health".to_string(), json!(90.0)),
             ("thirst".to_string(), json!(80.0)),
         ]);
-        assert_eq!(render(&s.rules[1], &playing), "Leben unter 20 Prozent");
+        assert_eq!(render(&s.rules[1], &playing), "Leben bei 90 Prozent");
         let arrived = HashMap::from([
             ("shard_region".to_string(), json!("Europa")),
             ("location".to_string(), json!("Lorville")),
@@ -992,7 +1002,7 @@ mod tests {
         );
         assert_eq!(
             render(&s.rules[2], &playing),
-            "Achtung, Hydration unter 20 Prozent, du solltest etwas trinken."
+            "Achtung, Hydration bei 80 Prozent, du solltest etwas trinken."
         );
     }
 
