@@ -3,6 +3,7 @@ mod audio;
 mod bridge;
 mod config;
 mod hotkey;
+mod install;
 mod phonon;
 // Die Sensortabelle enthält auch Angaben, die nur die Bridge brauchte.
 #[allow(dead_code)]
@@ -175,6 +176,9 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if install::offer() {
+        return;
+    }
     splash::show(20);
     update::cleanup();
     config::take_over_old_files();
@@ -189,6 +193,11 @@ pub fn run() {
             let enabled = alerts.settings().enabled;
             let handle = app.handle().clone();
             hotkey::watch(alerts, move || toggle_alerts(&handle));
+
+            // Nach der Installation soll der Autostart auf den neuen Ort zeigen.
+            if install::is_installed() && app.autolaunch().is_enabled().unwrap_or(false) {
+                let _ = app.autolaunch().enable();
+            }
 
             // Großes Symbol für die Taskleiste setzen (Tauri setzt unter Windows nur das kleine)
             #[cfg(windows)]

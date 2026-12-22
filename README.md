@@ -14,7 +14,7 @@ Die fertige `sc-bordcomputer.exe` liegt unter **Releases**. Sie ist nicht signie
 - **Standardmeldungen:** Begrüßung mit Shard-Region, Gesundheit und Durst unter 20 %, Rakete, Beschuss und Quantumreise (Start und kurz vor Ankunft).
 - **Sensoren:** alle Werte aus dem Spiel mit Live-Anzeige und Suche.
 - **Stimme:** Windows-Stimmen oder die eingebauten Phonon-Stimmen; Ein/Aus auch per Tastenkürzel oder Menü neben der Uhr, Lautsprecher, Lautstärke und Tempo wählbar.
-- **Programm:** Autostart mit Windows; beim Minimieren bleibt nur das Symbol neben der Uhr; Prüfung auf neue Versionen über dieses Symbol, auf Wunsch mit automatischem Update.
+- **Programm:** Autostart mit Windows; beim Minimieren bleibt nur das Symbol neben der Uhr; Prüfung auf neue Versionen über dieses Symbol, auf Wunsch mit automatischem Update und Installation nach AppData (Verknüpfung auf Desktop und im Startmenü).
 
 ## Mitgelieferte Stimmen
 

@@ -196,11 +196,11 @@ fn message(_: &str, _: bool) -> bool {
 #[cfg(not(windows))]
 fn open_page() {}
 
-fn ask(text: &str) -> bool {
+pub(crate) fn ask(text: &str) -> bool {
     message(text, true)
 }
 
-fn inform(text: &str) {
+pub(crate) fn inform(text: &str) {
     message(text, false);
 }
 
