@@ -142,7 +142,7 @@ pub async fn check(app: AppHandle) {
             let result = tauri::async_runtime::block_on(install(&release));
             crate::splash::close();
             let started = result.and_then(|exe| {
-                std::process::Command::new(exe).spawn().map_err(|e| e.to_string())
+                std::process::Command::new(exe).arg(crate::single::RESTART).spawn().map_err(|e| e.to_string())
             });
             match started {
                 Ok(_) => app.exit(0),

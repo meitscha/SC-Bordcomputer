@@ -8,6 +8,7 @@ mod phonon;
 // Die Sensortabelle enthält auch Angaben, die nur die Bridge brauchte.
 #[allow(dead_code)]
 mod sensors;
+mod single;
 mod splash;
 #[cfg(windows)]
 mod tray_menu;
@@ -178,6 +179,10 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Zuerst: Ein zweiter Start darf weder Startbild noch Installationsfrage zeigen.
+    if !single::first(std::env::args().any(|a| a == single::RESTART)) {
+        return;
+    }
     if install::offer() {
         return;
     }
@@ -192,6 +197,8 @@ pub fn run() {
             let shared = spawn_bridge_runtime(app.handle().clone(), initial_cfg.clone());
             let alerts = shared.alerts.clone();
             app.manage(shared);
+            let window = app.handle().clone();
+            single::on_second_start(move || show_main_window(&window));
             let enabled = alerts.settings().enabled;
             let handle = app.handle().clone();
             hotkey::watch(alerts, move || toggle_alerts(&handle));

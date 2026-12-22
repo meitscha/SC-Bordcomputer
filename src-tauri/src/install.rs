@@ -75,7 +75,7 @@ pub fn offer() -> bool {
         if let Err(e) = shortcuts::create(&target) {
             crate::update::inform(&format!("Die Verknüpfungen konnten nicht angelegt werden.\n\n{e}"));
         }
-        std::process::Command::new(&target).spawn().map_err(|e| e.to_string())
+        std::process::Command::new(&target).arg(crate::single::RESTART).spawn().map_err(|e| e.to_string())
     });
     match result {
         Ok(_) => true,
