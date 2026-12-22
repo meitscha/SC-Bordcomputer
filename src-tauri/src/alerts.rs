@@ -102,7 +102,15 @@ impl Default for AlertSettings {
 /// „Josefine, weiblich“ von Phonon
 const DEFAULT_VOICE: &str = "phonon:yadpmqsHVrYC0NJp";
 
-const WELCOME: &str = "Willkommen Citizen, du bist auf einem Shard in";
+// „Wörs“, damit die Sprachausgabe „Verse“ richtig ausspricht.
+const WELCOME: &str = "Willkommen im Wörs, du bist auf einem Shard in";
+
+/// Die Begrüßung nennt Region und Aufenthaltsort.
+fn welcome_parts() -> Vec<Part> {
+    let mut parts = default_parts(WELCOME, "shard_region");
+    parts.extend(default_parts("und befindest dich auf", "location"));
+    parts
+}
 
 /// (Auslöser, Bedingung, Wert, Text, angehängter Sensor)
 const DEFAULT_RULES: &[(&str, &str, &str, &str, &str)] = &[
@@ -184,7 +192,7 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
         // Die unveränderte Begrüßung nennt jetzt die Region statt der ganzen Shard-ID.
         let old_welcome = default_parts("Willkommen Citizen, du bist auf Shard", "shard_id");
         if rule.id == "default-event:ingame" && rule.parts == old_welcome {
-            rule.parts = default_parts(WELCOME, "shard_region");
+            rule.parts = welcome_parts();
             changed = true;
         }
     }
@@ -204,7 +212,11 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
             sensor_key: sensor_key.into(),
             condition: condition.into(),
             value: value.into(),
-            parts: default_parts(text, append),
+            parts: if sensor_key == "event:ingame" {
+                welcome_parts()
+            } else {
+                default_parts(text, append)
+            },
             ..AlertRule::default()
         });
     }
@@ -897,7 +909,7 @@ mod tests {
             ..AlertRule::default()
         });
         upgrade(&mut s);
-        assert_eq!(s.rules[0].parts, default_parts(WELCOME, "shard_region"));
+        assert_eq!(s.rules[0].parts, welcome_parts());
     }
 
     #[test]
@@ -926,6 +938,14 @@ mod tests {
             ("thirst".to_string(), json!(80.0)),
         ]);
         assert_eq!(render(&s.rules[1], &playing), "Leben unter 20 Prozent");
+        let arrived = HashMap::from([
+            ("shard_region".to_string(), json!("Europa")),
+            ("location".to_string(), json!("Lorville")),
+        ]);
+        assert_eq!(
+            render(&s.rules[0], &arrived),
+            "Willkommen im Wörs, du bist auf einem Shard in Europa und befindest dich auf Lorville"
+        );
         assert_eq!(
             render(&s.rules[2], &playing),
             "Achtung, Hydration unter 20 Prozent, du solltest etwas trinken."
