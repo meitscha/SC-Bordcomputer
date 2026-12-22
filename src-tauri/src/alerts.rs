@@ -207,12 +207,6 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
             changed = true;
         }
     }
-    // Piper-Stimmen gibt es nicht mehr.
-    if settings.voice.starts_with("piper:") {
-        settings.voice.clear();
-        settings.default_voice_set = false;
-        changed = true;
-    }
     if cfg!(phonon_bundled) && !settings.default_voice_set {
         settings.voice = DEFAULT_VOICE.into();
         settings.default_voice_set = true;
