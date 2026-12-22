@@ -11,7 +11,7 @@ Die fertige `sc-bordcomputer.exe` liegt unter **Releases**. Sie ist nicht signie
 ## Funktionen
 
 - **Warnungen aus Bausteinen:** Auslöser (Sensor oder Ereignis) wählen und den Satz aus Text- und Sensor-Bausteinen zusammensetzen.
-- **Standardmeldungen:** Begrüßung mit Shard-ID, Sitz betreten, Quantumreise (Start und kurz vor Ankunft), Beschuss, Rakete und Durst.
+- **Standardmeldungen:** Begrüßung mit Shard-Region, Gesundheit und Durst unter 20 %, Rakete, Beschuss und Quantumreise (Start und kurz vor Ankunft).
 - **Sensoren:** alle Werte aus dem Spiel mit Live-Anzeige und Suche.
 - **Stimme:** Windows-Stimmen oder die eingebauten Phonon-Stimmen; Ein/Aus auch per Tastenkürzel oder Menü neben der Uhr, Lautsprecher, Lautstärke und Tempo wählbar.
 - **Programm:** Autostart mit Windows; beim Minimieren bleibt nur das Symbol neben der Uhr; Prüfung auf neue Versionen über dieses Symbol.

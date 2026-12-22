@@ -106,16 +106,24 @@ const WELCOME: &str = "Willkommen Citizen, du bist auf einem Shard in";
 
 /// (Auslöser, Bedingung, Wert, Text, angehängter Sensor)
 const DEFAULT_RULES: &[(&str, &str, &str, &str, &str)] = &[
-    ("thirst", "below", "20", "Achtung, Hydration unter 20 Prozent, du solltest etwas trinken.", ""),
+    ("event:ingame", "", "", WELCOME, "shard_region"),
+    ("health", "below", "20", "Leben unter {grenze}", "health"),
+    ("thirst", "below", "20", "Achtung, Hydration unter {grenze}, du solltest etwas trinken.", "thirst"),
     ("warn_missile", "differs", "Ruhig", "Achtung, Rakete!", ""),
     ("warn_hit", "differs", "Ruhig", "Wir werden beschossen.", ""),
     ("event:quantum_start", "", "", "Quantumreise gestartet. Ankunft in", "quantum_eta"),
     ("event:quantum_end", "", "", "Quantumreise beendet.", ""),
-    ("event:ingame", "", "", WELCOME, "shard_region"),
-    ("event:enter_seat", "", "", "Willkommen an Bord.", ""),
 ];
 
 fn default_parts(text: &str, sensor: &str) -> Vec<Part> {
+    // {grenze} steht für das Feld mit der eingestellten Grenze.
+    if let Some((before, after)) = text.split_once("{grenze}") {
+        let mut parts = vec![Part::Text(before.trim().into()), Part::Limit(sensor.into())];
+        if !after.trim().is_empty() {
+            parts.push(Part::Text(after.trim().into()));
+        }
+        return parts;
+    }
     let mut parts = vec![Part::Text(text.into())];
     if !sensor.is_empty() {
         parts.push(Part::Sensor(sensor.into()));
@@ -167,7 +175,8 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
     settings.rules.retain(|r| {
         r.id
             .strip_prefix("default-")
-            .is_none_or(|key| DEFAULT_RULES.iter().any(|d| d.0 == key))
+            // „Willkommen an Bord“ ist kein Standard mehr, bleibt aber, wo es schon ist.
+            .is_none_or(|key| key == "event:enter_seat" || DEFAULT_RULES.iter().any(|d| d.0 == key))
     });
     changed |= before != settings.rules.len();
     for rule in &mut settings.rules {
@@ -880,6 +889,23 @@ mod tests {
         assert!(engine.evaluate(&rules, &alive, t).is_empty());
         engine.evaluate(&rules, &values("game_state", json!("Menü")), t);
         assert_eq!(engine.evaluate(&rules, &alive, t), vec!["Willkommen"]);
+    }
+
+    #[test]
+    fn new_install_gets_defaults_in_order_with_limits() {
+        let mut s = AlertSettings::default();
+        upgrade(&mut s);
+        let keys: Vec<_> = s.rules.iter().map(|r| r.sensor_key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["event:ingame", "health", "thirst", "warn_missile", "warn_hit", "event:quantum_start", "event:quantum_end"]
+        );
+        let none = HashMap::new();
+        assert_eq!(render(&s.rules[1], &none), "Leben unter 20 Prozent");
+        assert_eq!(
+            render(&s.rules[2], &none),
+            "Achtung, Hydration unter 20 Prozent, du solltest etwas trinken."
+        );
     }
 
     #[test]
