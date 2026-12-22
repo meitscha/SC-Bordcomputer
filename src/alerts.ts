@@ -79,6 +79,8 @@ let saveTimer: number | null = null;
 let liveValues: Record<string, unknown> = {};
 
 const unitOf = (key: string) => sensors.find((s) => s.key === key)?.unit ?? "";
+// In der Ansage steht nur, was auch gesprochen wird: von den Einheiten allein Zeiten.
+const spokenUnit = (key: string) => (unitOf(key) === "s" ? "s" : "");
 
 function formatValue(key: string, raw: unknown): string {
   if (raw === undefined || raw === null || raw === "") return "—";
@@ -242,7 +244,7 @@ function partsEditor(rule: AlertRule, limit: () => HTMLElement | null) {
         // Grenze und Ansage in einem: Die Zahl löst aus und wird gesprochen.
         block.className = "part part-limit";
         block.title = "Ab diesem Wert wird angesagt. Die Zahl wird mitgesprochen.";
-        if (value) block.append(value, unitOf(part.value));
+        if (value) block.append(value, spokenUnit(part.value));
         return block;
       }
       if (part.kind === "text") {
@@ -345,9 +347,9 @@ function addMissingLimits(): boolean {
     if (rule.parts.some((p) => p.kind === "limit")) continue;
     const limit: Part = { kind: "limit", value: sensor.key };
     const own = rule.parts.findIndex((p) => p.kind === "sensor" && p.value === sensor.key);
-    // Die Grenze, die schon im Satz steht, samt Einheit: "… unter 20 Prozent, …"
+    // Die Grenze, die schon im Satz steht: "… unter 20 Prozent, …" (die Einheit bleibt Text)
     const written = /^-?\d+([.,]\d+)?$/.test(rule.value.trim())
-      ? new RegExp(`(?<![\\d.,])${rule.value.trim().replace(".", "\\.")}(?![\\d]|[.,]\\d)(\\s*(Prozent|%))?`)
+      ? new RegExp(`(?<![\\d.,])${rule.value.trim().replace(".", "\\.")}(?![\\d]|[.,]\\d)`)
       : null;
     const at = rule.parts.findIndex((p) => p.kind === "text" && written?.test(p.value));
     if (own >= 0) {
@@ -382,7 +384,7 @@ function summary(rule: AlertRule): { title: string; text: string } {
   const text = rule.parts
     .map((p) => {
       if (p.kind === "text") return p.value;
-      if (p.kind === "limit") return rule.value && `${rule.value} ${unitOf(p.value)}`.trim();
+      if (p.kind === "limit") return rule.value && `${rule.value} ${spokenUnit(p.value)}`.trim();
       return p.value && `[${sensorName(p.value)}]`;
     })
     .filter(Boolean)

@@ -39,7 +39,7 @@ pub enum Part {
     Sensor(String),
     /// Wie `Sensor`, Sekunden werden aber als Minuten und Sekunden gesprochen.
     Minutes(String),
-    /// Spricht die eingestellte Grenze der Regel mit der Einheit dieses Sensors.
+    /// Spricht die eingestellte Grenze der Regel.
     Limit(String),
 }
 
@@ -115,8 +115,8 @@ fn welcome_parts() -> Vec<Part> {
 /// (Auslöser, Bedingung, Wert, Text, angehängter Sensor)
 const DEFAULT_RULES: &[(&str, &str, &str, &str, &str)] = &[
     ("event:ingame", "", "", WELCOME, "shard_region"),
-    ("health", "below", "20", "Leben unter {grenze}", "health"),
-    ("thirst", "below", "20", "Achtung, Hydration unter {grenze}, du solltest etwas trinken.", "thirst"),
+    ("health", "below", "20", "Leben unter {grenze} Prozent", "health"),
+    ("thirst", "below", "20", "Achtung, Hydration unter {grenze} Prozent, du solltest etwas trinken.", "thirst"),
     ("warn_missile", "differs", "Ruhig", "Achtung, Rakete!", ""),
     ("warn_hit", "differs", "Ruhig", "Wir werden beschossen.", ""),
     ("event:quantum_start", "", "", "Quantumreise gestartet. Ankunft in", "quantum_eta"),
@@ -296,12 +296,10 @@ fn spoken_value(key: &str, values: &HashMap<String, Value>) -> String {
             _ => other.to_string().trim_end_matches(".0").replace('.', ","),
         },
     };
+    // Nur Zeiten werden mit Einheit gesprochen; andere schreibt man als Text dazu.
     match unit {
-        Some("%") => format!("{value} Prozent"),
-        Some("°C") => format!("{value} Grad"),
         Some("s") => format!("{value} Sekunden"),
-        Some(other) => format!("{value} {other}"),
-        None => value,
+        _ => value,
     }
 }
 
@@ -808,7 +806,7 @@ mod tests {
         let mut r = rule("health", "below", "50", "Leben unter");
         r.parts.push(Part::Limit("health".into()));
         let v = HashMap::from([("health".to_string(), json!(47.0))]);
-        assert_eq!(render(&r, &v), "Leben unter 50 Prozent");
+        assert_eq!(render(&r, &v), "Leben unter 50");
     }
 
     #[test]
@@ -824,7 +822,7 @@ mod tests {
         for latest in [HashMap::new(), menu] {
             assert_eq!(
                 render(&r, &preview_values(&latest)),
-                "Leben unter 20 Prozent, aktuell nicht verfügbar"
+                "Leben unter 20, aktuell nicht verfügbar"
             );
         }
     }
@@ -842,7 +840,7 @@ mod tests {
         ]);
         assert_eq!(
             render(&r, &v),
-            "Du bist auf eu-west-01, Durst bei 17,5 Prozent nicht verfügbar"
+            "Du bist auf eu-west-01, Durst bei 17,5 nicht verfügbar"
         );
     }
 
