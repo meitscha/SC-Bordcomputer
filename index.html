@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SC Bordcomputer</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-badge">SC</div>
+          <div>
+            <h1>SC Bordcomputer <span id="app-version" class="app-version"></span></h1>
+            <p class="subtitle">Sprachwarnungen für Star Citizen</p>
+          </div>
+        </div>
+        <div class="status-pills">
+          <div id="pill-game" class="status-pill is-warn" title="">
+            <span class="dot"></span>
+            <div>
+              <div class="pill-label">Star Citizen</div>
+              <div id="status-game-text" class="pill-value">Warte auf das Spiel</div>
+            </div>
+          </div>
+          <div id="pill-alerts" class="status-pill">
+            <span class="dot"></span>
+            <div>
+              <div class="pill-label">Lokale Warnungen</div>
+              <div id="status-alerts-text" class="pill-value">Aus</div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="welcome" role="tab">Willkommen</button>
+        <button class="tab-btn" data-tab="sensors" role="tab">Sensoren</button>
+        <button class="tab-btn" data-tab="alerts" role="tab">Warnungen</button>
+        <button class="tab-btn" data-tab="settings" role="tab">Einstellungen</button>
+        <button class="tab-btn" data-tab="logs" role="tab">
+          Protokoll <span id="badge-logs" class="tab-badge">0</span>
+        </button>
+      </nav>
+
+      <main class="tab-content">
+        <!-- TAB: WILLKOMMEN -->
+        <section id="tab-welcome" class="tab-panel active">
+          <div class="settings-grid">
+            <div class="card full-span welcome-card">
+              <div class="card-header">
+                <h2>Willkommen beim SC Bordcomputer</h2>
+              </div>
+              <p>Dein Bordcomputer liest die Werte aus Star Citizen und sagt dir Warnungen und Meldungen mit der Windows-Stimme an. Alles bleibt auf deinem PC.</p>
+            </div>
+            <div class="card full-span welcome-card">
+              <div class="card-header">
+                <h2>Erste Schritte</h2>
+              </div>
+              <ol>
+                <li>Im Spiel unter <strong>Optionen → Comms, VOIP, VR &amp; Headtracking</strong> <em>Game Telemetry</em> einschalten.</li>
+                <li>Unter <strong>Einstellungen</strong> die Passphrase eintragen und auf <strong>Speichern und verbinden</strong> klicken.</li>
+                <li>Unter <strong>Warnungen</strong> festlegen, was wann gesagt werden soll.</li>
+              </ol>
+            </div>
+            <div class="card full-span welcome-card">
+              <div class="card-header">
+                <h2>So baust du eine Warnung</h2>
+              </div>
+              <ul>
+                <li>Wähle einen Sensor oder ein Ereignis als Auslöser.</li>
+                <li>Setze den Satz aus Bausteinen zusammen: <strong>+ Text</strong> und <strong>+ Sensor</strong>.</li>
+                <li>Mit <strong>▶ Anhören</strong> hörst du, wie es klingt.</li>
+                <li>Einheiten wie Prozent oder Sekunden werden automatisch mitgesprochen.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: SENSOREN -->
+        <section id="tab-sensors" class="tab-panel">
+          <div class="panel-intro">
+            Alle Werte, die das Spiel liefert, mit ihrem aktuellen Stand. Beim Drüberfahren erscheint eine Erklärung.
+          </div>
+          <div class="toolbar">
+            <input id="search-sensors" class="search-input" type="search" placeholder="Sensoren suchen, z. B. Geschwindigkeit, Schild, Shard..." />
+            <select id="filter-sensors-cat" class="select-input">
+              <option value="">Alle Kategorien</option>
+            </select>
+            <select id="sort-sensors" class="select-input" title="Sortierung">
+              <option value="">Sortieren: Standard</option>
+              <option value="name">Name (A–Z)</option>
+              <option value="category">Kategorie</option>
+            </select>
+          </div>
+          <div class="subbar">
+            <div id="count-sensors" class="count-label"></div>
+          </div>
+          <div id="list-sensors" class="entity-list"></div>
+        </section>
+
+        <!-- TAB: WARNUNGEN -->
+        <section id="tab-alerts" class="tab-panel">
+          <div class="panel-intro">
+            <label class="switch switch-main"><input id="alerts-enabled" type="checkbox" role="switch" /><span><strong>Lokale Warnungen aktivieren</strong></span></label>
+            Windows liest dir deinen Text vor, sobald ein Spielwert die Bedingung erfüllt oder ein Ereignis eintritt. Änderungen werden sofort gespeichert.
+          </div>
+          <div class="alert-voice">
+            <label class="field"><span>Stimme</span><select id="alert-voice" class="select-input"></select></label>
+            <label class="field"><span>Lautsprecher</span><select id="alert-output" class="select-input"></select></label>
+            <label class="field"><span>Lautstärke</span><input id="alert-volume" type="range" min="0" max="1" step="0.05" /></label>
+            <label class="field"><span>Tempo</span><input id="alert-rate" type="range" min="0.5" max="2" step="0.1" /></label>
+            <button id="btn-alert-voice-test" class="btn btn-secondary btn-sm" type="button">Stimme testen</button>
+          </div>
+          <div class="subbar">
+            <button id="btn-alert-add" class="btn btn-secondary btn-sm" type="button">Neue Warnung</button>
+            <div id="alerts-feedback" class="detect-feedback"></div>
+          </div>
+          <div id="list-alerts" class="entity-list"></div>
+        </section>
+
+        <!-- TAB: EINSTELLUNGEN -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="settings-grid">
+            <div class="card full-span">
+              <div class="card-header">
+                <h2>Star Citizen (Game Telemetry gRPC)</h2>
+                <button id="btn-detect-passphrase" class="btn btn-secondary btn-sm" type="button">
+                  Aus citizen.json erkennen
+                </button>
+              </div>
+              <p class="hint">
+                Im Spiel unter <strong>Optionen → Comms, VOIP, VR &amp; Headtracking</strong> muss
+                <em>Game Telemetry</em> aktiviert sein.
+              </p>
+              <div class="form-row two-col">
+                <label class="field">
+                  <span>Adresse</span>
+                  <input id="cfg-game-host" type="text" placeholder="127.0.0.1" />
+                </label>
+                <label class="field">
+                  <span>Port</span>
+                  <input id="cfg-game-port" type="number" min="1" max="65535" placeholder="2942" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Passphrase</span>
+                <div class="password-wrap">
+                  <input id="cfg-passphrase" type="password" placeholder="wort-wort-wort oder aus citizen.json erkennen" />
+                  <button id="btn-toggle-passphrase" class="btn-icon" type="button" title="Anzeigen / Verbergen">👁</button>
+                </div>
+              </label>
+              <div id="detect-feedback" class="detect-feedback"></div>
+            </div>
+
+          </div>
+        </section>
+
+        <!-- TAB: PROTOKOLL -->
+        <section id="tab-logs" class="tab-panel">
+          <div class="toolbar">
+            <select id="filter-log-level" class="select-input">
+              <option value="">Alle Meldungen</option>
+              <option value="info">Nur Info</option>
+              <option value="warn">Nur Warnungen</option>
+              <option value="error">Nur Fehler</option>
+            </select>
+            <div style="flex:1"></div>
+            <button id="btn-open-log-folder" class="btn btn-secondary btn-sm" type="button">Log-Ordner öffnen</button>
+            <button id="btn-clear-logs" class="btn btn-secondary btn-sm" type="button">Protokoll leeren</button>
+          </div>
+          <div id="log-container" class="log-box"></div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <div id="footer-status" class="footer-status">Bereit.</div>
+        <button id="btn-save-connect" class="btn btn-primary" type="button">
+          Speichern und verbinden
+        </button>
+      </footer>
+    </div>
+
+    <div id="hover-tooltip" class="hover-tooltip hidden" role="tooltip">
+      <div id="tt-title" class="tt-title"></div>
+      <div id="tt-desc" class="tt-desc"></div>
+      <div id="tt-meta" class="tt-meta"></div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
