@@ -1,6 +1,6 @@
 [package]
 name = "sc-bordcomputer"
-version = "1.0.0"
+version = "1.0.1"
 description = "Lokale Sprachwarnungen für Star Citizen"
 authors = ["SC Bordcomputer"]
 edition = "2021"
@@ -27,6 +27,7 @@ reqwest = { version = "0.12", default-features = false, features = ["native-tls"
 chrono = { version = "0.4", features = ["serde"] }
 ptts = { version = "0.10", features = ["hf"] }
 cpal = "0.15"
+sha2 = "0.11"
 rodio = { version = "0.20", default-features = false, features = ["wav"] }
 
 [target.'cfg(windows)'.dependencies]

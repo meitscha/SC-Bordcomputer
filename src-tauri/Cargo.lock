@@ -3657,7 +3657,7 @@ dependencies = [
 
 [[package]]
 name = "sc-bordcomputer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "cpal",
@@ -3668,6 +3668,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

@@ -1,8 +1,15 @@
-//! "Auf neue Version prüfen": fragt GitHub nach dem neuesten Release. Geladen
-//! oder installiert wird nichts, bei "Ja" öffnet sich nur die Download-Seite.
+//! "Auf neue Version prüfen": fragt GitHub nach dem neuesten Release. Bei "Ja"
+//! wird die neue Programmdatei geladen, geprüft, ersetzt und die App neu gestartet.
+
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::time::Duration;
+use tauri::AppHandle;
 
 const API: &str = "https://api.github.com/repos/meitscha/SC-Bordcomputer/releases/latest";
 const PAGE: &str = "https://github.com/meitscha/SC-Bordcomputer/releases/latest";
+const DOWNLOADS: &str = "https://github.com/meitscha/SC-Bordcomputer/releases/download/";
+const ASSET: &str = "sc-bordcomputer.exe";
 
 fn numbers(version: &str) -> Vec<u32> {
     version
@@ -13,33 +20,139 @@ fn numbers(version: &str) -> Vec<u32> {
         .collect()
 }
 
-async fn latest_version() -> Result<String, String> {
-    let client = reqwest::Client::builder()
+struct Release {
+    version: String,
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+fn client(timeout: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .user_agent("SC-Bordcomputer")
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(Duration::from_secs(timeout))
         .build()
-        .map_err(|e| e.to_string())?;
-    let body = client
-        .get(API)
+        .map_err(|e| e.to_string())
+}
+
+async fn fetch(url: &str, timeout: u64) -> Result<Vec<u8>, String> {
+    client(timeout)?
+        .get(url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| e.to_string())?
-        .text()
+        .bytes()
         .await
-        .map_err(|e| e.to_string())?;
-    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let tag = json["tag_name"].as_str().ok_or("Antwort ohne Versionsnummer")?;
-    Ok(tag.trim_start_matches(['v', 'V']).to_string())
+        .map(|b| b.to_vec())
+        .map_err(|e| e.to_string())
 }
 
-pub async fn check(current: String) {
-    let latest = latest_version().await;
-    // Das Meldungsfenster wartet auf den Klick und braucht deshalb einen eigenen Thread.
+/// Liest Version und Programmdatei aus der Antwort von GitHub.
+fn parse_release(json: &serde_json::Value) -> Result<Release, String> {
+    let tag = json["tag_name"].as_str().ok_or("Antwort ohne Versionsnummer")?;
+    let asset = json["assets"]
+        .as_array()
+        .and_then(|list| list.iter().find(|a| a["name"] == ASSET))
+        .ok_or("Im neuen Release fehlt die Programmdatei")?;
+    // Geladen wird nur aus den Releases dieses Projekts, und nur mit Prüfsumme.
+    let url = asset["browser_download_url"]
+        .as_str()
+        .filter(|u| u.starts_with(DOWNLOADS))
+        .ok_or("Unerwartete Download-Adresse")?;
+    let sha256 = asset["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .ok_or("GitHub liefert keine Prüfsumme")?;
+    Ok(Release {
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        url: url.to_string(),
+        size: asset["size"].as_u64().ok_or("Antwort ohne Dateigröße")?,
+        sha256: sha256.to_lowercase(),
+    })
+}
+
+async fn latest_release() -> Result<Release, String> {
+    let body = fetch(API, 10).await?;
+    parse_release(&serde_json::from_slice(&body).map_err(|e| e.to_string())?)
+}
+
+fn verify(data: &[u8], size: u64, sha256: &str) -> Result<(), String> {
+    let hash: String = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+    if data.len() as u64 != size || hash != sha256 {
+        return Err("Die geladene Datei ist unvollständig oder verändert.".into());
+    }
+    Ok(())
+}
+
+/// Legt die neue Datei an die Stelle der alten. Windows erlaubt, eine laufende
+/// .exe umzubenennen; gelöscht wird die alte erst beim nächsten Start.
+fn swap(exe: &Path, data: &[u8]) -> std::io::Result<()> {
+    let new = exe.with_extension("exe.neu");
+    let old = exe.with_extension("exe.alt");
+    std::fs::write(&new, data)?;
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old)?;
+    if let Err(e) = std::fs::rename(&new, exe) {
+        std::fs::rename(&old, exe)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn install(release: &Release) -> Result<std::path::PathBuf, String> {
+    let data = fetch(&release.url, 600).await?;
+    verify(&data, release.size, &release.sha256)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    swap(&exe, &data).map_err(|e| format!("Die Datei lässt sich nicht ersetzen: {e}"))?;
+    Ok(exe)
+}
+
+/// Räumt nach einem Update die alte Programmdatei weg.
+pub fn cleanup() {
+    std::thread::spawn(|| {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let old = exe.with_extension("exe.alt");
+        // Die alte App braucht beim Beenden einen Moment.
+        for _ in 0..20 {
+            if !old.exists() || std::fs::remove_file(&old).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+pub async fn check(app: AppHandle) {
+    let current = app.package_info().version.to_string();
+    let latest = latest_release().await;
+    // Die Meldungsfenster warten auf den Klick und brauchen deshalb einen eigenen Thread.
     std::thread::spawn(move || match latest {
-        Ok(version) if numbers(&version) > numbers(&current) => {
-            if ask(&format!("Version {version} gefunden, wollen Sie aktualisieren?")) {
-                open_page();
+        Ok(release) if numbers(&release.version) > numbers(&current) => {
+            let question = format!(
+                "Version {} gefunden, wollen Sie aktualisieren?\n\nDie App lädt die neue Version herunter ({} MB) und startet danach neu.",
+                release.version,
+                release.size / 1_000_000
+            );
+            if !ask(&question) {
+                return;
+            }
+            // Das Logo zeigt, dass gerade geladen wird.
+            crate::splash::show(600);
+            let result = tauri::async_runtime::block_on(install(&release));
+            crate::splash::close();
+            let started = result.and_then(|exe| {
+                std::process::Command::new(exe).spawn().map_err(|e| e.to_string())
+            });
+            match started {
+                Ok(_) => app.exit(0),
+                Err(e) => {
+                    if ask(&format!(
+                        "Das Update hat nicht geklappt.\n\n{e}\n\nDownload-Seite öffnen?"
+                    )) {
+                        open_page();
+                    }
+                }
             }
         }
         Ok(_) => inform("Es gibt keine neue Version."),
@@ -93,7 +206,42 @@ fn inform(text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::numbers;
+    use super::{numbers, parse_release, swap, verify};
+
+    const HASH_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn release(url: &str) -> serde_json::Value {
+        serde_json::json!({"tag_name": "v1.2.0", "assets": [{
+            "name": "sc-bordcomputer.exe", "browser_download_url": url,
+            "size": 3, "digest": format!("sha256:{HASH_ABC}")
+        }]})
+    }
+
+    #[test]
+    fn accepts_downloads_from_this_project_only() {
+        let own = "https://github.com/meitscha/SC-Bordcomputer/releases/download/v1.2.0/sc-bordcomputer.exe";
+        assert_eq!(parse_release(&release(own)).unwrap().version, "1.2.0");
+        assert!(parse_release(&release("https://example.com/sc-bordcomputer.exe")).is_err());
+    }
+
+    #[test]
+    fn rejects_changed_or_incomplete_files() {
+        assert!(verify(b"abc", 3, HASH_ABC).is_ok());
+        assert!(verify(b"abd", 3, HASH_ABC).is_err());
+        assert!(verify(b"abc", 4, HASH_ABC).is_err());
+    }
+
+    #[test]
+    fn swaps_the_program_file_and_keeps_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("scb-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("app.exe");
+        std::fs::write(&exe, "alt").unwrap();
+        swap(&exe, b"neu").unwrap();
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "neu");
+        assert_eq!(std::fs::read_to_string(dir.join("app.exe.alt")).unwrap(), "alt");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn compares_versions_by_number() {

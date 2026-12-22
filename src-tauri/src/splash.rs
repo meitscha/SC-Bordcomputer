@@ -12,11 +12,13 @@ pub fn close() {
 }
 
 #[cfg(not(windows))]
-pub fn show() {}
+pub fn show(_: u64) {}
 
+/// Zeigt das Logo, bis `close` gerufen wird, längstens `seconds` Sekunden.
 #[cfg(windows)]
-pub fn show() {
-    std::thread::spawn(win::run);
+pub fn show(seconds: u64) {
+    DONE.store(false, Ordering::SeqCst);
+    std::thread::spawn(move || win::run(std::time::Duration::from_secs(seconds)));
 }
 
 #[cfg(windows)]
@@ -104,10 +106,9 @@ mod win {
 
     const APP_ICON_ID: usize = 32512; // Ressourcen-ID, die tauri-build vergibt
     const SIZE: i32 = 256;
-    /// Spätestens dann verschwindet das Bild, auch wenn die Oberfläche nichts meldet.
-    const TIMEOUT: Duration = Duration::from_secs(20);
 
-    pub fn run() {
+    /// Nach `timeout` verschwindet das Bild, auch wenn nichts gemeldet wird.
+    pub fn run(timeout: Duration) {
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         // SAFETY: reine Win32-Aufrufe; alle Handles werden hier erzeugt und wieder freigegeben.
         unsafe {
@@ -154,7 +155,7 @@ mod win {
 
             let start = Instant::now();
             let mut msg: Msg = std::mem::zeroed();
-            while !DONE.load(Ordering::SeqCst) && start.elapsed() < TIMEOUT {
+            while !DONE.load(Ordering::SeqCst) && start.elapsed() < timeout {
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, 1) != 0 {
                     DispatchMessageW(&msg);
                 }

@@ -175,7 +175,8 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    splash::show();
+    splash::show(20);
+    update::cleanup();
     config::take_over_old_files();
     let initial_cfg = load_config();
 
@@ -217,8 +218,7 @@ pub fn run() {
                     "open" => show_main_window(app),
                     "toggle" => toggle_alerts(app),
                     "update" => {
-                        let current = app.package_info().version.to_string();
-                        tauri::async_runtime::spawn(update::check(current));
+                        tauri::async_runtime::spawn(update::check(app.clone()));
                     }
                     "quit" => {
                         app.exit(0);
