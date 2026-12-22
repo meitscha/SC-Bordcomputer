@@ -1,6 +1,6 @@
 [package]
 name = "sc-bordcomputer"
-version = "0.9.8"
+version = "0.9.9"
 description = "Lokale Sprachwarnungen für Star Citizen"
 authors = ["SC Bordcomputer"]
 edition = "2021"

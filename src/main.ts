@@ -324,7 +324,8 @@ async function init() {
   renderStatus((await invoke<InitialState>("get_initial_state")).status);
 }
 
-init();
+// Auch bei einem Fehler das Fenster zeigen, sonst bliebe nur das Startbild.
+init().finally(() => invoke("app_ready"));
 
 getVersion().then((v) => {
   $("app-version").textContent = $("info-version").textContent = `v${v}`;

@@ -39,6 +39,8 @@ pub enum Part {
     Sensor(String),
     /// Wie `Sensor`, Sekunden werden aber als Minuten und Sekunden gesprochen.
     Minutes(String),
+    /// Spricht die eingestellte Grenze der Regel mit der Einheit dieses Sensors.
+    Limit(String),
 }
 
 impl Default for AlertRule {
@@ -302,6 +304,11 @@ fn render(rule: &AlertRule, values: &HashMap<String, Value>) -> String {
             // Noch nicht ausgewählte Bausteine bleiben stumm.
             Part::Sensor(key) | Part::Minutes(key) if key.is_empty() => String::new(),
             Part::Sensor(key) => spoken_value(key, values),
+            Part::Limit(_) if rule.value.trim().is_empty() => String::new(),
+            Part::Limit(key) => {
+                let limit = Value::String(rule.value.trim().to_string());
+                spoken_value(key, &HashMap::from([(key.clone(), limit)]))
+            }
             Part::Minutes(key) => values
                 .get(key)
                 .and_then(Value::as_f64)
@@ -770,6 +777,14 @@ mod tests {
             engine.evaluate(&[rule("m", "equals", "an", "Menü")], &values("m", json!(true)), t),
             vec!["Menü"]
         );
+    }
+
+    #[test]
+    fn limit_block_speaks_the_threshold_not_the_current_value() {
+        let mut r = rule("health", "below", "50", "Leben unter");
+        r.parts.push(Part::Limit("health".into()));
+        let v = HashMap::from([("health".to_string(), json!(47.0))]);
+        assert_eq!(render(&r, &v), "Leben unter 50 Prozent");
     }
 
     #[test]

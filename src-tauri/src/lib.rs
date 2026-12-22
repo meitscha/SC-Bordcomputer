@@ -7,6 +7,7 @@ mod phonon;
 // Die Sensortabelle enthält auch Angaben, die nur die Bridge brauchte.
 #[allow(dead_code)]
 mod sensors;
+mod splash;
 mod update;
 
 use alerts::{windows_tts, AlertRule, AlertSettings, VoiceDto};
@@ -157,6 +158,13 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     result.map_err(|e| format!("Autostart konnte nicht geändert werden: {e}"))
 }
 
+/// Die Oberfläche ist geladen: Startbild weg, Fenster zeigen.
+#[tauri::command]
+fn app_ready(app: AppHandle) {
+    splash::close();
+    show_main_window(&app);
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
@@ -167,6 +175,7 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    splash::show();
     config::take_over_old_files();
     let initial_cfg = load_config();
 
@@ -247,6 +256,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            app_ready,
             get_initial_state,
             save_and_connect,
             detect_passphrase,
