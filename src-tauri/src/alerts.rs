@@ -267,13 +267,15 @@ fn condition_met(rule: &AlertRule, current: &Value) -> bool {
     }
 }
 
+const NOT_AVAILABLE: &str = "nicht verfügbar";
+
 fn spoken_value(key: &str, values: &HashMap<String, Value>) -> String {
     let unit = crate::sensors::SENSORS
         .iter()
         .find(|s| s.key == key)
         .and_then(|s| s.unit);
     let value = match values.get(key) {
-        None | Some(Value::Null) => return "unbekannt".to_string(),
+        None | Some(Value::Null) => return NOT_AVAILABLE.to_string(),
         Some(Value::String(s)) => s.clone(),
         Some(Value::Bool(b)) => if *b { "an" } else { "aus" }.to_string(),
         Some(other) => match other.as_f64() {
@@ -494,6 +496,14 @@ struct SpeechJob {
     rate: f64,
 }
 
+/// Im Menü gelten die zuletzt gesehenen Werte nicht mehr.
+fn preview_values(latest: &HashMap<String, Value>) -> HashMap<String, Value> {
+    if latest.get("game_state").and_then(Value::as_str) == Some("Menü") {
+        return HashMap::new();
+    }
+    latest.clone()
+}
+
 pub struct AlertManager {
     settings: Mutex<AlertSettings>,
     engine: Mutex<AlertEngine>,
@@ -641,14 +651,7 @@ impl AlertManager {
 
     /// Liest eine Warnung zur Probe vor.
     pub fn preview(&self, rule: &AlertRule) -> Result<(), String> {
-        let mut values = self.engine.lock().unwrap().latest.clone();
-        // Ohne laufendes Spiel dient der Schwellwert als Beispiel.
-        if let Some(limit) = parse_number(&rule.value) {
-            let key = if rule.check_key.is_empty() { &rule.sensor_key } else { &rule.check_key };
-            values
-                .entry(key.clone())
-                .or_insert_with(|| limit.into());
-        }
+        let values = preview_values(&self.engine.lock().unwrap().latest);
         let text = render(rule, &values);
         if text.is_empty() {
             return Err("Die Warnung hat noch keinen Inhalt.".to_string());
@@ -797,6 +800,24 @@ mod tests {
     }
 
     #[test]
+    fn preview_without_game_keeps_the_limit_but_not_sensor_values() {
+        let mut r = rule("health", "below", "20", "Leben unter");
+        r.parts.push(Part::Limit("health".into()));
+        r.parts.push(Part::Text(", aktuell".into()));
+        r.parts.push(Part::Sensor("health".into()));
+        let menu = HashMap::from([
+            ("game_state".to_string(), json!("Menü")),
+            ("health".to_string(), json!(90.0)),
+        ]);
+        for latest in [HashMap::new(), menu] {
+            assert_eq!(
+                render(&r, &preview_values(&latest)),
+                "Leben unter 20 Prozent, aktuell nicht verfügbar"
+            );
+        }
+    }
+
+    #[test]
     fn renders_text_and_sensor_blocks() {
         let mut r = rule("thirst", "below", "20", "Du bist auf");
         r.parts.push(Part::Sensor("shard".into()));
@@ -809,7 +830,7 @@ mod tests {
         ]);
         assert_eq!(
             render(&r, &v),
-            "Du bist auf eu-west-01, Durst bei 17,5 Prozent unbekannt"
+            "Du bist auf eu-west-01, Durst bei 17,5 Prozent nicht verfügbar"
         );
     }
 
@@ -900,10 +921,13 @@ mod tests {
             keys,
             ["event:ingame", "health", "thirst", "warn_missile", "warn_hit", "event:quantum_start", "event:quantum_end"]
         );
-        let none = HashMap::new();
-        assert_eq!(render(&s.rules[1], &none), "Leben unter 20 Prozent");
+        let playing = HashMap::from([
+            ("health".to_string(), json!(90.0)),
+            ("thirst".to_string(), json!(80.0)),
+        ]);
+        assert_eq!(render(&s.rules[1], &playing), "Leben unter 20 Prozent");
         assert_eq!(
-            render(&s.rules[2], &none),
+            render(&s.rules[2], &playing),
             "Achtung, Hydration unter 20 Prozent, du solltest etwas trinken."
         );
     }

@@ -1072,3 +1072,30 @@ body {
   text-transform: uppercase;
   color: var(--accent);
 }
+
+/* Kleine Beschriftung: Was für ein Baustein ist das? */
+.alert-parts .part {
+  position: relative;
+  margin-top: 8px;
+}
+
+.alert-parts > button {
+  margin-top: 8px;
+}
+
+.alert-parts .part::before {
+  position: absolute;
+  top: -8px;
+  left: 8px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.04em;
+}
+
+.alert-parts .part-text::before { content: "Text"; }
+.alert-parts .part-sensor::before { content: "Sensor"; }
+.alert-parts .part-limit::before { content: "Grenze"; }
