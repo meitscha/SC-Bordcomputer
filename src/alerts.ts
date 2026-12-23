@@ -12,6 +12,7 @@ interface AlertRule {
   value: string;
   check_key?: string;
   parts: Part[];
+  hotkey?: number[];
 }
 
 interface Part {
@@ -621,7 +622,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
   }
 
   if (rule.sensor_key) head.append(dragHandle(row));
-  head.append(enabled, toggle, nameInput, pencil, test);
+  head.append(enabled, toggle, nameInput, pencil, ...ruleHotkey(rule), test);
   body.append(field("Auslöser", trigger, standard), conditionLine, field("Ansage", parts.box), remove);
   row.append(head, body);
   refresh();
@@ -672,7 +673,9 @@ const MODIFIERS = [17, 16, 18];
 function keyName(code: number): string {
   const names: Record<number, string> = {
     8: "Rücktaste", 9: "Tab", 12: "Num 5", 13: "Enter", 16: "Umschalt", 17: "Strg", 18: "Alt",
-    19: "Pause", 32: "Leertaste", 33: "Bild auf", 34: "Bild ab", 35: "Ende", 36: "Pos1",
+    19: "Pause", 20: "Feststelltaste", 44: "Druck", 93: "Menü", 144: "Num-Taste", 186: "Ü", 187: "+",
+    188: "Komma", 189: "Minus", 190: "Punkt", 191: "#", 192: "Ö", 219: "ß", 220: "^", 221: "´",
+    222: "Ä", 226: "<", 32: "Leertaste", 33: "Bild auf", 34: "Bild ab", 35: "Ende", 36: "Pos1",
     37: "Pfeil links", 38: "Pfeil hoch", 39: "Pfeil rechts", 40: "Pfeil runter", 45: "Einfg",
     46: "Entf", 106: "Num *", 107: "Num +", 109: "Num -", 110: "Num ,", 111: "Num /", 145: "Rollen",
   };
@@ -689,9 +692,108 @@ const sortKeys = (keys: number[]) => {
   return [...keys].sort((a, b) => rank(a) - rank(b));
 };
 
+const hotkeyText = (keys: number[] | undefined) => (keys ?? []).map(keyName).join(" + ");
+
+let capturing = false;
+
+// Wofür die Kombination schon vergeben ist; leer = frei.
+function hotkeyOwner(keys: number[]): string {
+  const same = (other?: number[]) => hotkeyText(other) === hotkeyText(keys);
+  if (same(settings.hotkey)) return "Sprachansage ein/aus";
+  const rule = settings.rules.find((r) => same(r.hotkey));
+  return rule ? `Warnung „${summary(rule).title}“` : "";
+}
+
+// Nimmt die nächste Tastenkombination auf. `keys` ist null, wenn nichts übernommen wird.
+// `progress` zeigt schon beim Drücken, was angekommen ist.
+function captureKeys(progress: (text: string) => void, done: (keys: number[] | null, message: string) => void) {
+  capturing = true;
+  const held = new Set<number>();
+  const finish = (keys: number[] | null, message: string) => {
+    capturing = false;
+    window.removeEventListener("keydown", down, true);
+    window.removeEventListener("keyup", up, true);
+    window.removeEventListener("mousedown", leave, true);
+    window.removeEventListener("blur", leave);
+    done(keys, message);
+  };
+  const accept = () => {
+    const keys = sortKeys([...held]);
+    if (keys.every((k) => MODIFIERS.includes(k))) {
+      return finish(null, "Bitte zusätzlich eine normale Taste drücken.");
+    }
+    if (keys.length > 3) return finish(null, "Bitte höchstens 3 Tasten.");
+    const owner = hotkeyOwner(keys);
+    if (owner) return finish(null, `${hotkeyText(keys)} ist schon belegt: ${owner}.`);
+    finish(keys, "Tastenkürzel gespeichert.");
+  };
+  // Wegklicken übernimmt das Gedrückte, auch wenn das Loslassen nie ankam.
+  const leave = () => (held.size ? accept() : finish(null, "Abgebrochen."));
+  const down = (e: KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") return finish(null, "Abgebrochen.");
+    // Die Windows-Taste bleibt Windows vorbehalten.
+    if (e.keyCode === 91 || e.keyCode === 92) return;
+    held.add(e.keyCode);
+    progress(`${hotkeyText(sortKeys([...held]))} …`);
+  };
+  const up = (e: KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // Die Druck-Taste meldet sich nur beim Loslassen.
+    if (e.keyCode === 44) held.add(44);
+    if (held.size) accept();
+  };
+  window.addEventListener("keydown", down, true);
+  window.addEventListener("keyup", up, true);
+  window.addEventListener("mousedown", leave, true);
+  window.addEventListener("blur", leave);
+}
+
+// Knopf in der Kopfzeile einer Warnung, daneben ✕ zum Entfernen.
+function ruleHotkey(rule: AlertRule): HTMLButtonElement[] {
+  const set = document.createElement("button");
+  set.type = "button";
+  set.className = "btn btn-secondary btn-sm alert-key";
+  set.title = "Taste, die diese Warnung ansagt, solange ihr Haken an ist. Esc bricht ab.";
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "alert-key-clear";
+  clear.textContent = "✕";
+  clear.title = "Taste entfernen";
+  const show = () => {
+    const keys = hotkeyText(rule.hotkey);
+    set.textContent = keys ? `⌨ ${keys}` : "⌨ Taste";
+    clear.classList.toggle("is-empty", !keys);
+    // Passt eine lange Kombination nicht ganz hinein, steht sie im Hinweis.
+    set.title = `${keys ? `${keys}: ` : ""}Taste, die diese Warnung ansagt, solange ihr Haken an ist. Esc bricht ab.`;
+  };
+  show();
+
+  set.addEventListener("click", async () => {
+    if (capturing) return;
+    const previous = rule.hotkey ?? [];
+    // Während der Eingabe ist das alte Kürzel abgeschaltet.
+    rule.hotkey = [];
+    set.textContent = "Taste drücken …";
+    captureKeys((text) => (set.textContent = text), (keys, message) => {
+      rule.hotkey = keys ?? previous;
+      show();
+      save().then(() => feedback(message, !keys));
+    });
+    await save();
+  });
+  clear.addEventListener("click", () => {
+    rule.hotkey = [];
+    show();
+    save();
+  });
+  return [set, clear];
+}
+
 function initHotkey() {
   const field = $<HTMLInputElement>("hotkey-text");
-  const set = $<HTMLButtonElement>("btn-hotkey-set");
   const clear = $<HTMLButtonElement>("btn-hotkey-clear");
   const note = $("hotkey-feedback");
   const show = () => {
@@ -699,48 +801,24 @@ function initHotkey() {
   };
   show();
 
-  set.addEventListener("click", async () => {
+  // Ein Klick ins Feld startet die Aufnahme.
+  field.addEventListener("click", async () => {
+    if (capturing) return;
     const previous = settings.hotkey ?? [];
-    const held = new Set<number>();
     // Während der Eingabe ist das alte Kürzel abgeschaltet.
     settings.hotkey = [];
-    await save();
-    set.disabled = clear.disabled = true;
+    clear.disabled = true;
     field.value = "Tasten drücken …";
     note.textContent = "Kombination drücken und loslassen. Esc bricht ab.";
 
-    const finish = (keys: number[], message: string) => {
-      window.removeEventListener("keydown", down, true);
-      window.removeEventListener("keyup", up, true);
-      window.removeEventListener("blur", cancel);
-      settings.hotkey = keys;
-      set.disabled = clear.disabled = false;
+    captureKeys((text) => (field.value = text), (keys, message) => {
+      settings.hotkey = keys ?? previous;
+      clear.disabled = false;
       note.textContent = message;
       show();
       save();
-    };
-    const cancel = () => finish(previous, "Abgebrochen.");
-    const down = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === "Escape") return cancel();
-      // Die Windows-Taste bleibt Windows vorbehalten.
-      if (e.keyCode !== 91 && e.keyCode !== 92) held.add(e.keyCode);
-    };
-    const up = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const keys = sortKeys([...held]);
-      if (keys.length === 0) return;
-      if (keys.every((k) => MODIFIERS.includes(k))) {
-        return finish(previous, "Bitte zusätzlich eine normale Taste drücken.");
-      }
-      if (keys.length > 3) return finish(previous, "Bitte höchstens 3 Tasten.");
-      finish(keys, "Tastenkürzel gespeichert.");
-    };
-    window.addEventListener("keydown", down, true);
-    window.addEventListener("keyup", up, true);
-    window.addEventListener("blur", cancel);
+    });
+    await save();
   });
 
   clear.addEventListener("click", () => {

@@ -27,6 +27,8 @@ pub struct AlertRule {
     pub check_key: String,
     /// Bausteine, die nacheinander gesprochen werden
     pub parts: Vec<Part>,
+    /// Tastenkürzel, das diese Warnung ansagt (Windows-Tastencodes), leer = keins
+    pub hotkey: Vec<u16>,
     /// Nur noch zum Übernehmen älterer Regeln in Bausteine
     pub text: String,
     pub say_value: bool,
@@ -54,6 +56,7 @@ impl Default for AlertRule {
             value: String::new(),
             check_key: String::new(),
             parts: Vec::new(),
+            hotkey: Vec::new(),
             text: String::new(),
             say_value: true,
         }
@@ -63,7 +66,7 @@ impl Default for AlertRule {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AlertSettings {
-    /// Hauptschalter; die Testknöpfe sprechen auch, wenn er aus ist.
+    /// Hauptschalter: Ist er aus, sagt die App gar nichts, auch nicht per Taste oder Testknopf.
     pub enabled: bool,
     /// Tastenkürzel zum Ein- und Ausschalten (Windows-Tastencodes), leer = keins
     pub hotkey: Vec<u16>,
@@ -620,8 +623,24 @@ impl AlertManager {
         Ok(())
     }
 
-    pub fn hotkey(&self) -> Vec<u16> {
-        self.settings.lock().unwrap().hotkey.clone()
+    /// Alle belegten Tastenkürzel: leere Kennung = Ein/Aus, sonst die der Warnung.
+    pub fn hotkeys(&self) -> Vec<(String, Vec<u16>)> {
+        let settings = self.settings.lock().unwrap();
+        std::iter::once((String::new(), &settings.hotkey))
+            .chain(settings.rules.iter().map(|r| (r.id.clone(), &r.hotkey)))
+            .filter(|(_, keys)| !keys.is_empty())
+            .map(|(id, keys)| (id, keys.clone()))
+            .collect()
+    }
+
+    /// Tastenkürzel einer Warnung: sagt sie mit den aktuellen Werten an.
+    /// Ist ihr Haken aus, bleibt die Taste stumm.
+    pub fn speak_rule(&self, id: &str) {
+        let rule = self.settings().rules.into_iter().find(|r| r.id == id && r.enabled);
+        if let Some(rule) = rule {
+            // Fehler der Sprachausgabe stehen schon im Protokoll.
+            let _ = self.preview(&rule);
+        }
     }
 
     /// Schaltet die Sprachansage und sagt den neuen Stand an.
@@ -629,7 +648,8 @@ impl AlertManager {
         let mut settings = self.settings();
         settings.enabled = enabled;
         self.save(settings)?;
-        self.speak(if enabled {
+        // Die Bestätigung des Schalters ist auch beim Ausschalten zu hören.
+        self.say(if enabled {
             "Sprachansage aktiviert"
         } else {
             "Sprachansage deaktiviert"
@@ -637,6 +657,13 @@ impl AlertManager {
     }
 
     pub fn speak(&self, text: &str) -> Result<(), String> {
+        if !self.settings().enabled {
+            return Err("Die Sprachansage ist ausgeschaltet.".to_string());
+        }
+        self.say(text)
+    }
+
+    fn say(&self, text: &str) -> Result<(), String> {
         let s = self.settings();
         self.speech_tx
             .try_send(SpeechJob {

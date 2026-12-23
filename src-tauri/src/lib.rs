@@ -162,11 +162,21 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     result.map_err(|e| format!("Autostart konnte nicht geändert werden: {e}"))
 }
 
+/// Steht nur im Autostart-Eintrag: Windows hat die App gestartet.
+const AUTOSTART: &str = "--autostart";
+
+fn started_by_windows() -> bool {
+    std::env::args().any(|a| a == AUTOSTART)
+}
+
 /// Die Oberfläche ist geladen: Startbild weg, Fenster zeigen.
+/// Beim Start mit Windows bleibt es beim Symbol neben der Uhr.
 #[tauri::command]
 fn app_ready(app: AppHandle) {
     splash::close();
-    show_main_window(&app);
+    if !started_by_windows() {
+        show_main_window(&app);
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -186,13 +196,15 @@ pub fn run() {
     if install::offer() {
         return;
     }
-    splash::show(20);
+    if !started_by_windows() {
+        splash::show(20);
+    }
     update::cleanup();
     config::take_over_old_files();
     let initial_cfg = load_config();
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AUTOSTART])))
         .setup(move |app| {
             let shared = spawn_bridge_runtime(app.handle().clone(), initial_cfg.clone());
             let alerts = shared.alerts.clone();
@@ -204,6 +216,7 @@ pub fn run() {
             hotkey::watch(alerts, move || toggle_alerts(&handle));
 
             // Nach der Installation soll der Autostart auf den neuen Ort zeigen.
+            // Alte Einträge bekommen dabei auch das Autostart-Kennzeichen.
             if install::is_installed() && app.autolaunch().is_enabled().unwrap_or(false) {
                 let _ = app.autolaunch().enable();
             }

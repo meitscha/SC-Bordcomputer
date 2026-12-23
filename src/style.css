@@ -827,6 +827,8 @@ input:focus,
 
 .switch-main {
   display: flex;
+  /* Nur Schalter und Text sind anklickbar, nicht die ganze Zeile. */
+  width: fit-content;
   margin: 0 0 8px;
   font-size: 13.5px;
   color: var(--text);
@@ -1016,6 +1018,44 @@ input:focus,
   color: var(--accent);
 }
 
+/* Schmal und ohne Rahmen; immer gleich breit, damit alles untereinander steht. */
+.alert-key {
+  flex: none;
+  width: 130px;
+  padding-left: 4px;
+  padding-right: 4px;
+  border-color: transparent;
+  background: none;
+  font-weight: 500;
+  color: var(--text-muted);
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Auch ohne ✕ bleibt sein Platz frei, damit alle Knöpfe untereinander stehen. */
+.alert-key-clear.is-empty {
+  visibility: hidden;
+}
+
+.alert-key:hover {
+  color: var(--accent);
+}
+
+.alert-key-clear {
+  margin-left: -6px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.alert-key-clear:hover {
+  color: var(--accent);
+}
+
 .hotkey-row {
   display: flex;
   gap: 8px;
@@ -1023,6 +1063,7 @@ input:focus,
 
 .hotkey-row > input {
   max-width: 320px;
+  cursor: pointer;
 }
 
 .panel-intro,

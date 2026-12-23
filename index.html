@@ -140,14 +140,14 @@
                 <h2>Sprachansage</h2>
               </div>
               <label class="switch switch-main"><input id="alerts-enabled" type="checkbox" role="switch" /><span><strong>Lokale Warnungen aktivieren</strong></span></label>
-              <label class="field">
+              <p class="hint">Das ist der <strong>globale Ein-/Ausschalter</strong> für die gesamte Sprachansage. Ist er aus, sagt der Bordcomputer nichts: keine Warnungen, keine Tasten, kein „Anhören“.</p>
+              <div class="field">
                 <span>Tastenkürzel zum Ein- und Ausschalten</span>
                 <div class="hotkey-row">
-                  <input id="hotkey-text" type="text" readonly />
-                  <button id="btn-hotkey-set" class="btn btn-secondary btn-sm" type="button">Festlegen</button>
+                  <input id="hotkey-text" type="text" readonly title="Klicken und Tasten drücken. Esc bricht ab." />
                   <button id="btn-hotkey-clear" class="btn btn-secondary btn-sm" type="button">Entfernen</button>
                 </div>
-              </label>
+              </div>
               <div id="hotkey-feedback" class="detect-feedback"></div>
               <p class="hint">Am besten eine Kombination aus <strong>2 oder 3 Tasten</strong> wählen, damit sich nichts mit den Spieleinstellungen überschneidet. Das Kürzel wirkt auch, während Star Citizen im Vordergrund ist. Ein- und ausschalten geht auch per Rechtsklick auf das Symbol neben der Uhr.</p>
             </div>
