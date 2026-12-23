@@ -3,6 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 
 // Tab „Warnungen“: Regeln, die Windows vorliest.
 
+interface Condition {
+  condition: string;
+  value: string;
+}
+
 interface AlertRule {
   id: string;
   name?: string;
@@ -10,6 +15,9 @@ interface AlertRule {
   sensor_key: string;
   condition: string;
   value: string;
+  also?: Condition[];
+  // Sekunden Wartezeit vor der Ansage, 0 = sofort.
+  delay?: number;
   check_key?: string;
   parts: Part[];
   hotkey?: number[];
@@ -51,6 +59,39 @@ const CONDITIONS = [
   ["equals", "ist gleich"],
   ["differs", "ist nicht"],
 ];
+
+// Übliche Bedingung je Sensor, als Vorschlag bei der Auswahl.
+const USUAL_VALUES: Record<string, string> = {
+  game_state: "Im Spiel",
+  locomotion: "EVA",
+  crew_role: "Pilot",
+  operator_mode: "Kampf",
+  ship_type: "Raumschiff",
+  master_mode: "SCM",
+  quantum_state: "Bereit",
+  shard_region: "Europa",
+  gear: "Ausgefahren",
+  vtol: "Ausgefahren",
+  transformation: "Ausgefahren",
+};
+// Hier ist "aus" die Meldung wert, bei allen anderen Schaltern "an".
+const USUALLY_OFF = /^(power_|breathable$|doors_locked$)/;
+// Zahlen, bei denen eher ein hoher Wert zählt; die übrigen mit Einheit werden knapp.
+const USUALLY_ABOVE =
+  /^(intoxication|quantum_spool|quantum_calibration|boost_output|speed|g_force|ping|packet_loss|traffic_|frame_time|main_thread|render_thread|gpu_time|server_frame|vram_used|heart_rate|body_temperature|outside_temperature|gravity|pressure|crime_stat|radiation|server_hitches)/;
+
+// Die Grenze bei Zahlen und freien Texten trägt man selbst ein.
+function usualCondition(info?: SensorInfo): { condition: string; value: string } {
+  if (!info) return { condition: "", value: "" };
+  const options = info.options ?? [];
+  if (options.includes("Ruhig")) return { condition: "differs", value: "Ruhig" };
+  if (options.includes("aus"))
+    return { condition: "equals", value: USUALLY_OFF.test(info.key) ? "aus" : "an" };
+  if (options.length) return { condition: "equals", value: USUAL_VALUES[info.key] ?? "" };
+  if (USUALLY_ABOVE.test(info.key)) return { condition: "above", value: "" };
+  const counted = info.unit || info.key === "decoys" || info.key === "noise";
+  return { condition: counted ? "below" : "equals", value: "" };
+}
 
 // Spielereignisse stehen in derselben Auswahl wie die Sensoren.
 const EVENTS: SensorInfo[] = [
@@ -327,6 +368,7 @@ function defaultParts(rule: AlertRule, before: string) {
 }
 
 const QUANTUM_END = "event:quantum_end";
+
 const openRules = new Set<string>();
 
 const sensorName = (key: string) => sensors.find((s) => s.key === key)?.name_de ?? key;
@@ -343,6 +385,11 @@ function summary(rule: AlertRule): { title: string; text: string } {
   } else if (condition) {
     title += ` ${condition} ${rule.value}`;
   }
+  for (const more of rule.condition ? (rule.also ?? []) : []) {
+    const word = CONDITIONS.find(([v]) => v === more.condition)?.[1];
+    if (word && more.value) title += ` und ${word} ${more.value}`;
+  }
+  if (rule.delay) title += ` · nach ${rule.delay} s`;
   const text = rule.parts
     .map((p) => {
       if (p.kind === "text") return p.value;
@@ -553,13 +600,99 @@ function ruleRow(rule: AlertRule): HTMLElement {
       (key) => {
         rule.check_key = key;
         rule.value = "";
+        rule.also = [];
         showValue();
+        showAnd();
         refresh();
         scheduleSave();
       },
       sensors.filter((s) => !isEvent(s.key))
     );
     check.classList.add("alert-check");
+
+    // Weitere "und"-Zeilen zum selben Wert, "+ und" hängt eine an.
+    const and = document.createElement("div");
+    and.className = "alert-and";
+    const andRow = (more: Condition, key: string, label: string) => {
+      const info = sensors.find((s) => s.key === key);
+      const known = info?.options ?? [];
+      const line = document.createElement("div");
+      line.className = "alert-and-row";
+      const caption = document.createElement("small");
+      caption.textContent = label;
+      const word = document.createElement("select");
+      word.className = "select-input";
+      fillSelect(word, [["", "Bedingung …"], ...CONDITIONS], more.condition);
+      let limit: HTMLInputElement | HTMLSelectElement;
+      if (known.length) {
+        limit = document.createElement("select");
+        limit.className = "select-input";
+        fillSelect(limit, [["", "Wert …"], ...known.map((v) => [v, v])], more.value);
+      } else {
+        limit = document.createElement("input");
+        limit.type = "text";
+        limit.className = "alert-value";
+        limit.value = more.value;
+        limit.placeholder = info?.unit ? `Wert in ${info.unit}` : "Wert";
+      }
+      word.addEventListener("input", () => {
+        more.condition = word.value;
+        scheduleSave();
+      });
+      limit.addEventListener("input", () => {
+        more.value = limit.value;
+        scheduleSave();
+      });
+      line.append(caption, word, limit);
+      return line;
+    };
+    const showAnd = () => {
+      const rows: HTMLElement[] = [];
+      // Ohne erste Bedingung gibt es zum selben Wert nichts zu ergänzen.
+      if (rule.condition) {
+        for (const more of rule.also ?? []) {
+          const line = andRow(more, source(), "und");
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "alert-key-clear";
+          remove.textContent = "✕";
+          remove.title = "Diese Bedingung entfernen";
+          remove.addEventListener("click", () => {
+            rule.also = rule.also!.filter((m) => m !== more);
+            showAnd();
+            scheduleSave();
+          });
+          line.append(remove);
+          rows.push(line);
+        }
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "btn btn-secondary btn-sm";
+        add.textContent = "+ und";
+        add.title = "Weitere Bedingung zum selben Wert";
+        add.addEventListener("click", () => {
+          (rule.also ??= []).push({ condition: "", value: "" });
+          showAnd();
+          scheduleSave();
+        });
+        rows.push(add);
+      } else if (!rule.sensor_key) {
+        // Neue Warnung: den Knopf schon zeigen, aber erst mit Sensor freigeben.
+        const line = document.createElement("div");
+        line.className = "alert-and-row";
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "btn btn-secondary btn-sm";
+        add.textContent = "+ und";
+        add.disabled = true;
+        // Hinweis an der Zeile: auf gesperrten Knöpfen erscheint er nicht überall.
+        line.title = "erst Sensor wählen";
+        line.append(add);
+        rows.push(line);
+      }
+      and.replaceChildren(...rows);
+      and.classList.toggle("hidden", rows.length === 0);
+    };
 
     const showExtras = () => check.classList.toggle("hidden", !rule.condition);
     value.classList.toggle("hidden", event && !rule.condition);
@@ -569,25 +702,33 @@ function ruleRow(rule: AlertRule): HTMLElement {
       rule.condition = condition.value;
       value.classList.toggle("hidden", event && !rule.condition);
       if (event) showExtras();
+      showAnd();
       scheduleSave();
     });
     showValue();
+    showAnd();
 
     const fields = event ? [check, condition, value] : [condition, value];
     // Ohne Bedingung steht beim Ereignis nur die Auswahl "immer" da.
-    conditionLine.replaceChildren(field(quantumEnd ? "Auslösen, wenn" : event ? "Nur wenn" : "Wenn der Wert", ...fields));
+    conditionLine.replaceChildren(field(quantumEnd ? "Auslösen, wenn" : event ? "Nur wenn" : "Wenn der Wert", ...fields, and));
     parts.render();
   };
 
   const trigger = sensorPicker(rule.sensor_key, (key) => {
     const before = rule.sensor_key;
     // Ein Wert des alten Sensors passt nicht zum neuen.
-    if (before && before !== key) rule.value = "";
+    if (before && before !== key) {
+      rule.value = "";
+      rule.also = [];
+    }
     rule.sensor_key = key;
     if (key === QUANTUM_END) {
       Object.assign(rule, { check_key: "quantum_eta", condition: "below", value: "5" });
     } else if (before === QUANTUM_END || isEvent(before) !== isEvent(key)) {
       Object.assign(rule, { check_key: "", condition: "", value: "" });
+    }
+    if (before !== key && !isEvent(key)) {
+      Object.assign(rule, usualCondition(sensors.find((s) => s.key === key)));
     }
     defaultParts(rule, before);
     showCondition();
@@ -623,7 +764,27 @@ function ruleRow(rule: AlertRule): HTMLElement {
 
   if (rule.sensor_key) head.append(dragHandle(row));
   head.append(enabled, toggle, nameInput, pencil, ...ruleHotkey(rule), test);
-  body.append(field("Auslöser", trigger, standard), conditionLine, field("Ansage", parts.box), remove);
+  const delay = document.createElement("input");
+  delay.type = "number";
+  delay.className = "alert-value alert-delay";
+  delay.min = "0";
+  delay.max = "600";
+  delay.value = String(rule.delay ?? 0);
+  delay.addEventListener("input", () => {
+    rule.delay = Math.min(600, Math.max(0, Math.round(Number(delay.value) || 0)));
+    refresh();
+    scheduleSave();
+  });
+  const delayHint = document.createElement("small");
+  delayHint.textContent = "Sekunden warten, dann ansagen. 0 = sofort.";
+
+  body.append(
+    field("Auslöser", trigger, standard),
+    conditionLine,
+    field("Verzögerung", delay, delayHint),
+    field("Ansage", parts.box),
+    remove
+  );
   row.append(head, body);
   refresh();
   showOpen();

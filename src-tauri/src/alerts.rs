@@ -23,6 +23,10 @@ pub struct AlertRule {
     /// "below", "above", "equals" oder "differs"; bei Ereignissen auch leer
     pub condition: String,
     pub value: String,
+    /// Weitere Bedingungen auf denselben Wert, alle müssen zutreffen.
+    pub also: Vec<Condition>,
+    /// Sekunden Wartezeit vor der Ansage, 0 = sofort.
+    pub delay: u32,
     /// Nur bei Ereignissen: dieser Sensor wird mit der Bedingung verglichen.
     pub check_key: String,
     /// Bausteine, die nacheinander gesprochen werden
@@ -32,6 +36,14 @@ pub struct AlertRule {
     /// Nur noch zum Übernehmen älterer Regeln in Bausteine
     pub text: String,
     pub say_value: bool,
+}
+
+/// Eine "und"-Zeile
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Condition {
+    pub condition: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +66,8 @@ impl Default for AlertRule {
             sensor_key: String::new(),
             condition: String::new(),
             value: String::new(),
+            also: Vec::new(),
+            delay: 0,
             check_key: String::new(),
             parts: Vec::new(),
             hotkey: Vec::new(),
@@ -106,7 +120,7 @@ impl Default for AlertSettings {
 const DEFAULT_VOICE: &str = "phonon:yadpmqsHVrYC0NJp";
 
 // „Wörs“, damit die Sprachausgabe „Verse“ richtig ausspricht.
-const WELCOME: &str = "Willkommen im Wörs, du bist auf einem Shard in";
+const WELCOME: &str = "O Seven Citizen, du bist auf einem Shard in";
 
 /// Die Begrüßung nennt Region und Aufenthaltsort.
 fn welcome_parts() -> Vec<Part> {
@@ -122,7 +136,7 @@ const DEFAULT_RULES: &[(&str, &str, &str, &str, &str)] = &[
     ("thirst", "below", "20", "Achtung, Hydration bei {wert} Prozent, du solltest etwas trinken.", "thirst"),
     ("warn_missile", "differs", "Ruhig", "Achtung, Rakete!", ""),
     ("warn_hit", "differs", "Ruhig", "Wir werden beschossen.", ""),
-    ("event:quantum_start", "", "", "Quantumreise gestartet. Ankunft in", "quantum_eta"),
+    ("event:quantum_start", "", "", "Ankunft in", "quantum_eta"),
     ("event:quantum_end", "", "", "Quantumreise beendet.", ""),
 ];
 
@@ -231,10 +245,17 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
             sensor_key: sensor_key.into(),
             condition: condition.into(),
             value: value.into(),
-            parts: if sensor_key == "event:ingame" {
-                welcome_parts()
+            parts: match sensor_key {
+                "event:ingame" => welcome_parts(),
+                // Die Flugzeit wird in Minuten und Sekunden angesagt.
+                "event:quantum_start" => vec![Part::Text(text.into()), Part::Minutes(append.into())],
+                _ => default_parts(text, append),
+            },
+            // Beim Tod fällt das Leben auf 0, das ist keine Warnung mehr.
+            also: if sensor_key == "health" {
+                vec![Condition { condition: "differs".into(), value: "0".into() }]
             } else {
-                default_parts(text, append)
+                Vec::new()
             },
             ..AlertRule::default()
         });
@@ -276,22 +297,31 @@ fn parse_bool(s: &str) -> Option<bool> {
 }
 
 fn condition_met(rule: &AlertRule, current: &Value) -> bool {
-    match rule.condition.as_str() {
-        "below" | "above" => match (current.as_f64(), parse_number(&rule.value)) {
-            (Some(now), Some(limit)) if rule.condition == "below" => now <= limit,
+    // Halb ausgefüllte Zeilen zählen nicht.
+    rule.also
+        .iter()
+        .filter(|c| !c.condition.is_empty() && !c.value.trim().is_empty())
+        .all(|c| compare(&c.condition, &c.value, current))
+        && compare(&rule.condition, &rule.value, current)
+}
+
+fn compare(condition: &str, value: &str, current: &Value) -> bool {
+    match condition {
+        "below" | "above" => match (current.as_f64(), parse_number(value)) {
+            (Some(now), Some(limit)) if condition == "below" => now <= limit,
             (Some(now), Some(limit)) => now >= limit,
             _ => false,
         },
         "differs" => match current {
-            Value::Bool(b) => parse_bool(&rule.value).is_some_and(|v| v != *b),
-            Value::Number(n) => parse_number(&rule.value).is_some_and(|v| n.as_f64() != Some(v)),
-            Value::String(s) => s.to_lowercase() != rule.value.trim().to_lowercase(),
+            Value::Bool(b) => parse_bool(value).is_some_and(|v| v != *b),
+            Value::Number(n) => parse_number(value).is_some_and(|v| n.as_f64() != Some(v)),
+            Value::String(s) => s.to_lowercase() != value.trim().to_lowercase(),
             _ => false,
         },
         "equals" => match current {
-            Value::Bool(b) => parse_bool(&rule.value) == Some(*b),
-            Value::Number(n) => n.as_f64() == parse_number(&rule.value),
-            Value::String(s) => s.to_lowercase() == rule.value.trim().to_lowercase(),
+            Value::Bool(b) => parse_bool(value) == Some(*b),
+            Value::Number(n) => n.as_f64() == parse_number(value),
+            Value::String(s) => s.to_lowercase() == value.trim().to_lowercase(),
             _ => false,
         },
         _ => false,
@@ -380,11 +410,11 @@ fn render(rule: &AlertRule, values: &HashMap<String, Value>) -> String {
 }
 
 /// Alle Meldungen, deren Auslöser "event:<name>" gerade eingetreten ist.
-fn texts_for_events(
-    rules: &[AlertRule],
+fn rules_for_events<'a>(
+    rules: &'a [AlertRule],
     events: &[&str],
     values: &HashMap<String, Value>,
-) -> Vec<String> {
+) -> Vec<&'a AlertRule> {
     events
         .iter()
         .flat_map(|event| {
@@ -398,9 +428,18 @@ fn texts_for_events(
                 || r.check_key.is_empty()
                 || values.get(&r.check_key).is_some_and(|v| condition_met(r, v))
         })
-        .map(|r| render(r, values))
-        .filter(|text| !text.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+fn texts_for_events(
+    rules: &[AlertRule],
+    events: &[&str],
+    values: &HashMap<String, Value>,
+) -> Vec<String> {
+    let mut engine = AlertEngine::default();
+    engine.remember(values);
+    engine.events(rules, events, Instant::now())
 }
 
 /// Vorgabe, wie viele Sekunden vor der Ankunft "fast beendet" gemeldet wird.
@@ -445,6 +484,8 @@ pub struct AlertEngine {
     welcomed: bool,
     /// Letzter bekannter Stand aller Werte, für die Sensor-Bausteine
     latest: HashMap<String, Value>,
+    /// Verzögerte Ansagen: Kennung der Regel und Zeitpunkt
+    pending: Vec<(String, Instant)>,
 }
 
 impl AlertEngine {
@@ -463,8 +504,11 @@ impl AlertEngine {
             self.welcomed = true;
             events.push("ingame");
         }
-        let mut out = texts_for_events(rules, &events, &self.latest);
-        out.extend(self.quantum_end(rules, values));
+        if self.latest.get("game_state").and_then(Value::as_str) == Some("Menü") {
+            self.pending.clear();
+        }
+        let mut out = self.events(rules, &events, now);
+        out.extend(self.quantum_end(rules, values, now));
         for rule in rules.iter().filter(|r| r.enabled) {
             // Fehlt der Wert in diesem Paket, bleibt der bisherige Zustand.
             let Some(current) = values.get(&rule.sensor_key) else {
@@ -472,6 +516,11 @@ impl AlertEngine {
             };
             let state = self.states.entry(rule.id.clone()).or_default();
             if !condition_met(rule, current) {
+                // Erholt sich der Wert in der Wartezeit, entfällt die Ansage.
+                if let Some(at) = self.pending.iter().position(|(id, _)| *id == rule.id) {
+                    self.pending.remove(at);
+                    *state = RuleState::default();
+                }
                 if recovered(rule, current) {
                     state.active = false;
                 }
@@ -483,17 +532,19 @@ impl AlertEngine {
             if !state.active && !paused {
                 state.active = true;
                 state.last_fired = Some(now);
-                let text = render(rule, &self.latest);
-                if !text.is_empty() {
-                    out.push(text);
-                }
+                self.emit(rule, now, &mut out);
             }
         }
         out
     }
 
     /// "Fast beendet": einmal je Flug, sobald die Bedingung der Regel erfüllt ist.
-    fn quantum_end(&mut self, rules: &[AlertRule], values: &HashMap<String, Value>) -> Vec<String> {
+    fn quantum_end(
+        &mut self,
+        rules: &[AlertRule],
+        values: &HashMap<String, Value>,
+        now: Instant,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         let Some(flight) = values.get("quantum_state").map(|s| s.as_str() == Some("Quantumflug"))
         else {
@@ -512,13 +563,50 @@ impl AlertEngine {
             });
             if met && !state.active {
                 state.active = true;
-                let text = render(rule, &self.latest);
-                if !text.is_empty() {
-                    out.push(text);
-                }
+                self.emit(rule, now, &mut out);
             }
         }
         out
+    }
+
+    /// Sagt die Regel sofort an oder merkt sie für später vor.
+    fn emit(&mut self, rule: &AlertRule, now: Instant, out: &mut Vec<String>) {
+        if rule.delay > 0 {
+            if !self.pending.iter().any(|(id, _)| *id == rule.id) {
+                let at = now + Duration::from_secs(u64::from(rule.delay));
+                self.pending.push((rule.id.clone(), at));
+            }
+            return;
+        }
+        let text = render(rule, &self.latest);
+        if !text.is_empty() {
+            out.push(text);
+        }
+    }
+
+    pub fn events(&mut self, rules: &[AlertRule], events: &[&str], now: Instant) -> Vec<String> {
+        let mut out = Vec::new();
+        for rule in rules_for_events(rules, events, &self.latest) {
+            self.emit(rule, now, &mut out);
+        }
+        out
+    }
+
+    /// Verzögerte Ansagen, deren Zeit gekommen ist, mit den Werten von jetzt.
+    pub fn delayed(&mut self, rules: &[AlertRule], now: Instant) -> Vec<String> {
+        let (ready, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.pending).into_iter().partition(|(_, at)| *at <= now);
+        self.pending = waiting;
+        let flying = self.latest.get("quantum_state").and_then(Value::as_str) == Some("Quantumflug");
+        ready
+            .iter()
+            // Inzwischen gelöschte oder abgehakte Regeln bleiben still.
+            .filter_map(|(id, _)| rules.iter().find(|r| r.id == *id && r.enabled))
+            // Eine abgebrochene Quantumreise braucht keine Ankunftszeit mehr.
+            .filter(|r| r.sensor_key != "event:quantum_start" || flying)
+            .map(|r| render(r, &self.latest))
+            .filter(|text| !text.is_empty())
+            .collect()
     }
 
     pub fn remember(&mut self, values: &HashMap<String, Value>) {
@@ -530,6 +618,7 @@ impl AlertEngine {
         self.states.clear();
         self.quantum = QuantumTrip::default();
         self.welcomed = false;
+        self.pending.clear();
     }
 }
 
@@ -604,6 +693,15 @@ impl AlertManager {
             // Scheitert das Speichern, werden sie beim nächsten Start erneut ergänzt.
             let _ = manager.save(manager.settings());
         }
+        // Ohne neue Werte vom Spiel müssen verzögerte Ansagen trotzdem kommen.
+        let timer = Arc::downgrade(&manager);
+        std::thread::spawn(move || {
+            while let Some(manager) = timer.upgrade() {
+                manager.speak_delayed();
+                drop(manager);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
         manager
     }
 
@@ -704,11 +802,26 @@ impl AlertManager {
         if !settings.enabled {
             return Vec::new();
         }
-        let due = texts_for_events(&settings.rules, events, &self.engine.lock().unwrap().latest);
+        let due = self
+            .engine
+            .lock()
+            .unwrap()
+            .events(&settings.rules, events, Instant::now());
         for text in &due {
             let _ = self.speak(text);
         }
         due
+    }
+
+    /// Liest verzögerte Meldungen vor, sobald sie fällig sind.
+    fn speak_delayed(&self) {
+        let settings = self.settings();
+        let due = self.engine.lock().unwrap().delayed(&settings.rules, Instant::now());
+        if settings.enabled {
+            for text in &due {
+                let _ = self.speak(text);
+            }
+        }
     }
 
     /// Nach einem Verbindungsabbruch darf jede Regel wieder melden.
@@ -873,6 +986,55 @@ mod tests {
     }
 
     #[test]
+    fn further_conditions_must_all_match() {
+        let mut r = rule("health", "below", "20", "Leben niedrig");
+        let not = |value: &str| Condition {
+            condition: "differs".into(),
+            value: value.into(),
+        };
+        r.also = vec![not("0"), not("10")];
+        assert!(!condition_met(&r, &Value::from(0)));
+        assert!(!condition_met(&r, &Value::from(10)));
+        assert!(condition_met(&r, &Value::from(15)));
+        assert!(!condition_met(&r, &Value::from(50)));
+        // Zeilen ohne Wert zählen nicht.
+        r.also = vec![not("")];
+        assert!(condition_met(&r, &Value::from(0)));
+    }
+
+    #[test]
+    fn delayed_rule_speaks_later_with_the_latest_value() {
+        let mut r = rule("thirst", "below", "20", "Durst bei");
+        r.parts.push(Part::Sensor("thirst".into()));
+        r.delay = 5;
+        let rules = [r];
+        let mut engine = AlertEngine::default();
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        assert!(engine.evaluate(&rules, &values("thirst", json!(18.0)), start).is_empty());
+        assert!(engine.evaluate(&rules, &values("thirst", json!(15.0)), after(2)).is_empty());
+        assert!(engine.delayed(&rules, after(4)).is_empty());
+        assert_eq!(engine.delayed(&rules, after(5)), vec!["Durst bei 15"]);
+        assert!(engine.delayed(&rules, after(6)).is_empty());
+    }
+
+    #[test]
+    fn delayed_rule_is_dropped_when_the_value_recovers() {
+        let mut r = rule("thirst", "below", "20", "Durst");
+        r.delay = 5;
+        let rules = [r];
+        let mut engine = AlertEngine::default();
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        engine.evaluate(&rules, &values("thirst", json!(18.0)), start);
+        engine.evaluate(&rules, &values("thirst", json!(90.0)), after(2));
+        assert!(engine.delayed(&rules, after(10)).is_empty());
+        // Danach meldet sie beim nächsten Mal wieder.
+        engine.evaluate(&rules, &values("thirst", json!(10.0)), after(11));
+        assert_eq!(engine.delayed(&rules, after(16)), vec!["Durst"]);
+    }
+
+    #[test]
     fn preview_without_game_says_not_available() {
         let mut r = rule("health", "below", "20", "Leben bei");
         r.parts.push(Part::Sensor("health".into()));
@@ -1025,7 +1187,7 @@ mod tests {
         ]);
         assert_eq!(
             render(&s.rules[0], &arrived),
-            "Willkommen im Wörs, du bist auf einem Shard in Europa und befindest dich auf Lorville"
+            "O Seven Citizen, du bist auf einem Shard in Europa und befindest dich auf Lorville"
         );
         assert_eq!(
             render(&s.rules[2], &playing),

@@ -1056,6 +1056,34 @@ input:focus,
   color: var(--accent);
 }
 
+.alert-and {
+  display: flex;
+  flex-direction: column;
+  flex-basis: 100%;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.alert-and-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-and .alert-key-clear {
+  margin-left: 0;
+}
+
+/* So breit wie das Wertfeld der ersten Zeile. */
+.alert-and-row > .alert-value {
+  flex: none;
+  width: 150px;
+}
+
+.alert-line .alert-and.hidden {
+  display: none;
+}
+
 .hotkey-row {
   display: flex;
   gap: 8px;
@@ -1125,3 +1153,13 @@ body {
 
 .alert-parts .part-text::before { content: "Text"; }
 .alert-parts .part-sensor::before { content: "Sensor"; }
+
+.alert-and button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.alert-line .alert-delay {
+  flex: none;
+  width: 90px;
+}
