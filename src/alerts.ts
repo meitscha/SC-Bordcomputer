@@ -723,7 +723,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
     }
     rule.sensor_key = key;
     if (key === QUANTUM_END) {
-      Object.assign(rule, { check_key: "quantum_eta", condition: "below", value: "5" });
+      Object.assign(rule, { check_key: "quantum_eta", condition: "below", value: "3" });
     } else if (before === QUANTUM_END || isEvent(before) !== isEvent(key)) {
       Object.assign(rule, { check_key: "", condition: "", value: "" });
     }
@@ -953,6 +953,41 @@ function ruleHotkey(rule: AlertRule): HTMLButtonElement[] {
   return [set, clear];
 }
 
+// Erst der zweite Klick setzt zurück, damit ein Fehlklick keine Warnung löscht.
+function initReset() {
+  const button = $<HTMLButtonElement>("btn-alert-reset");
+  const label = button.textContent;
+  let timer: number | null = null;
+  const disarm = () => {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+    button.textContent = label;
+    button.classList.remove("is-armed");
+    button.title = "Alle Warnungen durch die Standardwarnungen ersetzen";
+  };
+  disarm();
+  button.addEventListener("click", async () => {
+    if (timer === null) {
+      button.textContent = "Wirklich? Eigene Warnungen werden gelöscht";
+      button.classList.add("is-armed");
+      timer = window.setTimeout(disarm, 5000);
+      return;
+    }
+    disarm();
+    // Ein noch ausstehendes Speichern darf den alten Stand nicht zurückschreiben.
+    if (saveTimer !== null) window.clearTimeout(saveTimer);
+    saveTimer = null;
+    try {
+      settings = await invoke<AlertSettings>("reset_alert_rules");
+      openRules.clear();
+      renderRules();
+      feedback("Standardwarnungen wiederhergestellt.");
+    } catch (e) {
+      feedback(String(e), true);
+    }
+  });
+}
+
 function initHotkey() {
   const field = $<HTMLInputElement>("hotkey-text");
   const clear = $<HTMLButtonElement>("btn-hotkey-clear");
@@ -1051,6 +1086,7 @@ export async function initAlerts(sensorList: SensorInfo[]) {
     scheduleSave();
   });
   $("btn-alert-voice-test").addEventListener("click", () => speak("Das ist deine Stimme für Warnungen."));
+  initReset();
   $("btn-alert-add").addEventListener("click", () => {
     const id = crypto.randomUUID();
     openRules.add(id);

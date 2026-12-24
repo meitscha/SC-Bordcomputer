@@ -13,7 +13,8 @@ Die fertige `sc-bordcomputer.exe` liegt unter **Releases**. Sie ist nicht signie
 - **Warnungen aus Bausteinen:** Auslöser (Sensor oder Ereignis) wählen und den Satz aus Text- und Sensor-Bausteinen zusammensetzen.
 - **Bedingungen:** beim Auswählen eines Sensors ist die übliche Bedingung schon vorausgefüllt; mit **+ und** kommen weitere dazu (z. B. „Gesundheit unter 20 und nicht 0“).
 - **Verzögerung:** eine Warnung kann ein paar Sekunden warten. Erholt sich der Wert in der Wartezeit, kommt keine Ansage.
-- **Standardmeldungen:** Begrüßung mit Shard-Region und Ort, Gesundheit und Durst unter 20 %, Rakete, Beschuss und Quantumreise (Start mit Flugzeit in Minuten und kurz vor Ankunft).
+- **Standardmeldungen:** Begrüßung mit Shard-Region und Ort (nach 3 Sekunden), Gesundheit und Durst unter 20 %, Rakete, Beschuss und Quantumreise (Start mit Flugzeit in Minuten und kurz vor Ankunft).
+- **Auf Standard zurücksetzen:** ein Knopf stellt die Standardmeldungen wieder her (eigene Warnungen werden dabei gelöscht, mit Rückfrage).
 - **Tasten für Warnungen:** jede Warnung kann ein eigenes Tastenkürzel bekommen und wird dann auf Knopfdruck mit den aktuellen Werten angesagt, auch während das Spiel im Vordergrund ist.
 - **Sensoren:** alle Werte aus dem Spiel mit Live-Anzeige und Suche.
 - **Stimme:** Windows-Stimmen oder die eingebauten Phonon-Stimmen; Ein/Aus auch per Tastenkürzel oder Menü neben der Uhr, Lautsprecher, Lautstärke und Tempo wählbar.

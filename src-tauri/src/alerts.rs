@@ -199,6 +199,13 @@ fn speak_current_value(rule: &mut AlertRule) -> bool {
     true
 }
 
+fn reset(settings: &mut AlertSettings) {
+    settings.rules.clear();
+    settings.offered_defaults.clear();
+    settings.defaults_added = false;
+    upgrade(settings);
+}
+
 /// Übernimmt ältere Regeln und ergänzt neue Standardmeldungen je einmal.
 fn upgrade(settings: &mut AlertSettings) -> bool {
     let mut changed = false;
@@ -257,6 +264,8 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
             } else {
                 Vec::new()
             },
+            // Die Begrüßung wartet, bis das Spiel wirklich da ist.
+            delay: if sensor_key == "event:ingame" { 3 } else { 0 },
             ..AlertRule::default()
         });
     }
@@ -443,7 +452,7 @@ fn texts_for_events(
 }
 
 /// Vorgabe, wie viele Sekunden vor der Ankunft "fast beendet" gemeldet wird.
-const ARRIVAL_SECONDS: f64 = 5.0;
+const ARRIVAL_SECONDS: f64 = 3.0;
 /// Dieses Ereignis hat keinen festen Zeitpunkt, es folgt der Bedingung der Regel.
 const QUANTUM_END: &str = "event:quantum_end";
 
@@ -719,6 +728,15 @@ impl AlertManager {
             .map_err(|e| format!("Warnungen konnten nicht gespeichert werden: {e}"))?;
         *self.settings.lock().unwrap() = settings;
         Ok(())
+    }
+
+    /// Ersetzt alle Warnungen durch die Standardmeldungen dieser Version.
+    /// Stimme, Lautsprecher und Ein/Aus-Taste bleiben.
+    pub fn reset_rules(&self) -> Result<AlertSettings, String> {
+        let mut settings = self.settings();
+        reset(&mut settings);
+        self.save(settings.clone())?;
+        Ok(settings)
     }
 
     /// Alle belegten Tastenkürzel: leere Kennung = Ein/Aus, sonst die der Warnung.
@@ -1098,6 +1116,20 @@ mod tests {
     }
 
     #[test]
+    fn reset_restores_default_rules_and_keeps_voice() {
+        let mut s = AlertSettings::default();
+        upgrade(&mut s);
+        s.rules.remove(0);
+        s.rules[0].value = "55".into();
+        s.rules.push(rule("health", "below", "5", "eigene"));
+        s.voice = "meine".into();
+        reset(&mut s);
+        assert_eq!(s.rules.len(), DEFAULT_RULES.len());
+        assert!(s.rules.iter().all(|r| r.id.starts_with("default-") && r.value != "55"));
+        assert_eq!(s.voice, "meine");
+    }
+
+    #[test]
     fn adds_default_rules_only_once_and_keeps_own_rules() {
         let mut s = AlertSettings::default();
         s.rules.push(rule("thirst", "below", "50", "Meine Regel"));
@@ -1272,7 +1304,7 @@ mod tests {
         let end = s.rules.iter().find(|r| r.sensor_key == QUANTUM_END).unwrap();
         assert_eq!(
             (end.check_key.as_str(), end.condition.as_str(), end.value.as_str()),
-            ("quantum_eta", "below", "5")
+            ("quantum_eta", "below", "3")
         );
         assert!(!upgrade(&mut s));
     }

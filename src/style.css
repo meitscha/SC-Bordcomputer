@@ -1163,3 +1163,7 @@ body {
   flex: none;
   width: 90px;
 }
+
+#btn-alert-reset { flex-shrink: 0; }
+#alerts-feedback { margin-left: auto; padding: 0 10px; text-align: right; }
+#btn-alert-reset.is-armed { border-color: var(--warn); color: var(--warn); }

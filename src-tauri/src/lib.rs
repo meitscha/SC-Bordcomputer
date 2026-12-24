@@ -114,6 +114,11 @@ fn save_alerts(state: State<'_, Arc<SharedState>>, mut settings: AlertSettings) 
     state.alerts.save(settings)
 }
 
+#[tauri::command]
+fn reset_alert_rules(state: State<'_, Arc<SharedState>>) -> Result<AlertSettings, String> {
+    state.alerts.reset_rules()
+}
+
 /// Das Häkchen im Menü neben der Uhr.
 struct TrayToggle(CheckMenuItem<tauri::Wry>);
 
@@ -308,6 +313,7 @@ pub fn run() {
             get_output_devices,
             get_alerts,
             save_alerts,
+            reset_alert_rules,
             set_alerts_enabled,
             test_alert,
             preview_alert,
