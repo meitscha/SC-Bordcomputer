@@ -1,2 +1,3 @@
 # Modelldateien unverändert lassen (keine Zeilenenden umwandeln)
 phonon-modell/** -text
+scripts/stimmen.sha256 text eol=lf
