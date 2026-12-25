@@ -1,0 +1,59 @@
+# Baut bei jedem Versions-Tag (z. B. v1.6.0) die EXE und legt ein GitHub-Release an.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # Nur auf GitHub ausführen (Forgejo liest diesen Ordner ebenfalls).
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Tag und Versionsnummer vergleichen
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "Tag $env:GITHUB_REF_NAME passt nicht zur Version $version in tauri.conf.json"
+          }
+
+      - name: Stimmen von Hugging Face holen und pruefen
+        shell: bash
+        run: |
+          set -eu
+          basis=https://huggingface.co/gradium/phonon-voices/resolve/6eb682034a8b7ddf8b0cc14664975b93f1bcb403
+          mkdir -p phonon-modell/voices
+          while read -r summe datei; do
+            curl -fsSL --retry 3 -o "phonon-modell/$datei" "$basis/$datei"
+          done < scripts/stimmen.sha256
+          (cd phonon-modell && sha256sum -c ../scripts/stimmen.sha256)
+
+      - name: Abhaengigkeiten
+        run: npm ci
+
+      - name: EXE bauen
+        run: npm run tauri build -- --no-bundle
+
+      - name: Pruefen, ob die Stimmen eingebaut sind
+        shell: bash
+        run: |
+          groesse=$(stat -c %s src-tauri/target/release/sc-bordcomputer.exe)
+          echo "EXE: $groesse Bytes"
+          [ "$groesse" -gt 90000000 ] || { echo "Zu klein - das Sprachmodell fehlt."; exit 1; }
+
+      - name: Release anlegen
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" src-tauri/target/release/sc-bordcomputer.exe --title "SC Bordcomputer $GITHUB_REF_NAME" --generate-notes
