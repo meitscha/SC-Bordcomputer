@@ -1,0 +1,52 @@
+# Probebau: baut die EXE auf GitHub, legt aber KEIN Release an.
+name: Test-Build
+
+on:
+  push:
+    branches: [test-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Nur auf GitHub ausführen (Forgejo liest diesen Ordner ebenfalls).
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Stimmen von Hugging Face holen und pruefen
+        shell: bash
+        run: |
+          set -eu
+          basis=https://huggingface.co/gradium/phonon-voices/resolve/6eb682034a8b7ddf8b0cc14664975b93f1bcb403
+          mkdir -p phonon-modell/voices
+          while read -r summe datei; do
+            curl -fsSL --retry 3 -o "phonon-modell/$datei" "$basis/$datei"
+          done < scripts/stimmen.sha256
+          (cd phonon-modell && sha256sum -c ../scripts/stimmen.sha256)
+
+      - name: Abhaengigkeiten
+        run: npm ci
+
+      - name: EXE bauen
+        run: npm run tauri build -- --no-bundle
+
+      - name: Pruefen, ob die Stimmen eingebaut sind
+        shell: bash
+        run: |
+          groesse=$(stat -c %s src-tauri/target/release/sc-bordcomputer.exe)
+          echo "EXE: $groesse Bytes"
+          [ "$groesse" -gt 90000000 ] || { echo "Zu klein - das Sprachmodell fehlt."; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sc-bordcomputer-test
+          path: src-tauri/target/release/sc-bordcomputer.exe
+          retention-days: 7
