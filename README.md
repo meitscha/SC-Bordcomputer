@@ -22,7 +22,7 @@ Die fertige `sc-bordcomputer.exe` liegt unter **Releases**. Sie ist nicht signie
 
 ## Mitgelieferte Stimmen
 
-Die fertige App kann **Phonon 40m German** von [Gradium](https://huggingface.co/gradium/phonon-40m-de) und 13 deutsche Stimmen aus [phonon-voices](https://huggingface.co/gradium/phonon-voices) enthalten, beides unverändert. Das Modell steht unter [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), die Stimmen laut Anbieterseite unter Apache 2.0; zusammen also **nur nicht kommerzielle Nutzung**. Die Modelldateien liegen nicht in diesem Repository; wer selbst baut, legt `config.json`, `tokenizer.json`, `default-voice.safetensors` und `model.q8.gguf` in den Ordner `phonon-modell` und die 13 Stimmdateien in `phonon-modell/voices`. Laufzeit: [ptts](https://github.com/gradium-ai/xn-ptts) (MIT/Apache-2.0).
+Die fertige App kann **Phonon 40m German** von [Gradium](https://huggingface.co/gradium/phonon-40m-de) und 13 deutsche Stimmen aus [phonon-voices](https://huggingface.co/gradium/phonon-voices) enthalten, beides unverändert. Das Modell steht unter [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), die Stimmen laut Anbieterseite unter Apache 2.0; zusammen also **nur nicht kommerzielle Nutzung**. Die Modelldateien liegen im Ordner [`phonon-modell`](phonon-modell) (Hinweise in [LIZENZ.md](phonon-modell/LIZENZ.md)); wer selbst baut, legt zusätzlich die 13 Stimmdateien in `phonon-modell/voices`. Laufzeit: [ptts](https://github.com/gradium-ai/xn-ptts) (MIT/Apache-2.0).
 
 ## Erste Schritte
 
