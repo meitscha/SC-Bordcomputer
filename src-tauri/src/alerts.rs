@@ -60,6 +60,8 @@ pub enum Part {
     Sensor(String),
     /// Wie `Sensor`, Sekunden werden aber als Minuten und Sekunden gesprochen.
     Minutes(String),
+    /// Wie `Sensor`, Zahlen werden aber ohne Nachkommastellen gesprochen.
+    Whole(String),
     /// Spricht die eingestellte Grenze der Regel.
     Limit(String),
 }
@@ -264,7 +266,14 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
                 "event:ingame" => welcome_parts(),
                 // Die Flugzeit wird in Minuten und Sekunden angesagt.
                 "event:quantum_start" => vec![Part::Text(text.into()), Part::Minutes(append.into())],
-                _ => default_parts(text, append),
+                // "4 Prozent" statt "4,1 Prozent"
+                _ => default_parts(text, append)
+                    .into_iter()
+                    .map(|p| match p {
+                        Part::Sensor(key) => Part::Whole(key),
+                        other => other,
+                    })
+                    .collect(),
             },
             // Beim Tod fällt das Leben auf 0, das ist keine Warnung mehr.
             also: if sensor_key == "health" {
@@ -416,6 +425,14 @@ fn spoken_value(key: &str, values: &HashMap<String, Value>) -> String {
     }
 }
 
+/// 4.1 → "4"; ein Rest über 0 wird nicht zu "0" gerundet.
+fn spoken_whole(n: f64) -> String {
+    if n > 0.0 && n < 0.5 {
+        return "unter 1".to_string();
+    }
+    format!("{}", n.round() as i64)
+}
+
 /// 266 → "4 Minuten und 26 Sekunden"
 fn spoken_minutes(seconds: f64) -> String {
     let total = seconds.round().max(0.0) as u64;
@@ -436,12 +453,16 @@ fn render(rule: &AlertRule, values: &HashMap<String, Value>) -> String {
         let piece = match part {
             Part::Text(t) => t.trim().to_string(),
             // Noch nicht ausgewählte Bausteine bleiben stumm.
-            Part::Sensor(key) | Part::Minutes(key) if key.is_empty() => String::new(),
+            Part::Sensor(key) | Part::Minutes(key) | Part::Whole(key) if key.is_empty() => String::new(),
             Part::Sensor(key) | Part::Limit(key) => spoken_value(key, values),
             Part::Minutes(key) => values
                 .get(key)
                 .and_then(Value::as_f64)
                 .map_or_else(|| spoken_value(key, values), spoken_minutes),
+            Part::Whole(key) => values
+                .get(key)
+                .and_then(Value::as_f64)
+                .map_or_else(|| spoken_value(key, values), spoken_whole),
         };
         if piece.is_empty() {
             continue;
@@ -1568,6 +1589,38 @@ mod tests {
             ("quantum_eta", "below", "3")
         );
         assert!(!upgrade(&mut s));
+    }
+
+    #[test]
+    fn speaks_whole_numbers_when_chosen() {
+        let say = |part: Part, now: Value| {
+            let mut r = rule("health", "below", "20", "Leben bei");
+            r.parts.push(part);
+            r.parts.push(Part::Text("Prozent".into()));
+            render(&r, &values("health", now))
+        };
+        let whole = || Part::Whole("health".into());
+        assert_eq!(say(whole(), json!(4.1)), "Leben bei 4 Prozent");
+        assert_eq!(say(whole(), json!(4.5)), "Leben bei 5 Prozent");
+        assert_eq!(say(whole(), json!(12.0)), "Leben bei 12 Prozent");
+        assert_eq!(say(whole(), json!(0.3)), "Leben bei unter 1 Prozent");
+        assert_eq!(say(whole(), json!(0.0)), "Leben bei 0 Prozent");
+        assert_eq!(say(whole(), json!(-0.3)), "Leben bei 0 Prozent");
+        assert_eq!(say(whole(), Value::Null), "Leben bei nicht verfügbar Prozent");
+        // Ohne den Haken bleibt die Kommastelle.
+        assert_eq!(say(Part::Sensor("health".into()), json!(4.1)), "Leben bei 4,1 Prozent");
+        let part: Part = serde_json::from_str(r#"{"kind":"whole","value":"health"}"#).unwrap();
+        assert_eq!(part, whole());
+    }
+
+    #[test]
+    fn default_health_and_thirst_speak_whole_numbers() {
+        let mut s = AlertSettings::default();
+        upgrade(&mut s);
+        for key in ["health", "thirst"] {
+            let r = s.rules.iter().find(|r| r.sensor_key == key).unwrap();
+            assert!(r.parts.contains(&Part::Whole(key.into())), "{key}");
+        }
     }
 
     #[test]

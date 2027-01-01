@@ -28,7 +28,7 @@ interface AlertRule {
 }
 
 interface Part {
-  kind: "text" | "sensor" | "minutes";
+  kind: "text" | "sensor" | "minutes" | "whole";
   value: string;
 }
 
@@ -198,16 +198,30 @@ const unitOf = (key: string) => sensors.find((s) => s.key === key)?.unit ?? "";
 // In der Ansage steht nur, was auch gesprochen wird: von den Einheiten allein Zeiten.
 const spokenUnit = (key: string) => (unitOf(key) === "s" ? "s" : "");
 
+// Zahlen, die das Spiel mit Nachkommastellen liefert.
+const ALWAYS_WHOLE = ["credits", "vram_used", "vram_budget", "traffic_in", "traffic_out", "intoxication"];
+function hasDecimals(key: string): boolean {
+  const unit = unitOf(key);
+  return key === "radiation" || (!!unit && unit !== "s" && !ALWAYS_WHOLE.includes(key));
+}
+// Bei Prozenten stört das Komma in der Ansage, nur beim Paketverlust zählt es.
+const usualKind = (key: string): Part["kind"] => (unitOf(key) === "%" && hasDecimals(key) && key !== "packet_loss" ? "whole" : "sensor");
+// Wie spoken_whole in alerts.rs.
+const wholeNumber = (n: number) => (n > 0 && n < 0.5 ? "unter 1" : String(Math.sign(n) * Math.round(Math.abs(n)) || 0));
+
 function formatValue(key: string, raw: unknown, unit = unitOf(key)): string {
   if (raw === undefined || raw === null || raw === "") return "—";
   if (typeof raw === "boolean") return raw ? "an" : "aus";
   return `${String(raw).replace(".", ",")} ${unit}`.trim();
 }
 
-function updateValueCells() {
-  document.querySelectorAll<HTMLElement>("[data-alert-sensor]").forEach((el) => {
+function updateValueCells(...only: HTMLElement[]) {
+  const cells = only.length ? only : [...document.querySelectorAll<HTMLElement>("[data-alert-sensor]")];
+  cells.forEach((el) => {
     const key = el.dataset.alertSensor!;
-    el.textContent = formatValue(key, liveValues[key], "spoken" in el.dataset ? spokenUnit(key) : unitOf(key));
+    const raw = liveValues[key];
+    const shown = "whole" in el.dataset && typeof raw === "number" ? wholeNumber(raw) : raw;
+    el.textContent = formatValue(key, shown, "spoken" in el.dataset ? spokenUnit(key) : unitOf(key));
   });
 }
 
@@ -404,36 +418,42 @@ function partsEditor(rule: AlertRule) {
         block.append(input);
       } else {
         const current = document.createElement("strong");
-        const minutes = document.createElement("label");
-        minutes.className = "part-minutes";
+        // Zeiten gibt es auch in Minuten, Zahlen mit Komma auch als Ganzzahl.
+        const option = document.createElement("label");
+        option.className = "part-option";
+        const optionText = document.createElement("span");
         const check = document.createElement("input");
         check.type = "checkbox";
-        check.checked = part.kind === "minutes";
         check.addEventListener("change", () => {
-          part.kind = check.checked ? "minutes" : "sensor";
+          part.kind = check.checked ? (unitOf(part.value) === "s" ? "minutes" : "whole") : "sensor";
+          show();
           save();
         });
-        minutes.append(check, "in Minuten");
+        option.append(check, optionText);
         const show = () => {
-          // Den Haken gibt es nur bei Werten in Sekunden.
-          const seconds = unitOf(part.value) === "s";
-          minutes.classList.toggle("hidden", !seconds);
-          if (!seconds) part.kind = "sensor";
+          const possible = unitOf(part.value) === "s" ? "minutes" : hasDecimals(part.value) ? "whole" : "";
+          option.classList.toggle("hidden", !possible);
+          optionText.textContent = possible === "minutes" ? "in Minuten" : "als Ganzzahl";
+          if (part.kind !== possible) part.kind = "sensor";
+          check.checked = part.kind === possible;
+          if (part.kind === "whole") current.dataset.whole = "";
+          else delete current.dataset.whole;
           current.dataset.alertSensor = part.value;
           current.dataset.spoken = "";
-          current.textContent = formatValue(part.value, liveValues[part.value], spokenUnit(part.value));
+          updateValueCells(current);
         };
         show();
         const picker = sensorPicker(
           part.value,
           (key) => {
+            if (part.value !== key) part.kind = usualKind(key);
             part.value = key;
             show();
             scheduleSave();
           },
           readings
         );
-        block.append(picker, current, minutes);
+        block.append(picker, current, option);
       }
       const remove = button("✕", "Baustein entfernen", () => {
         rule.parts = rule.parts.filter((p) => p !== part);
@@ -452,9 +472,10 @@ function partsEditor(rule: AlertRule) {
     };
     const addText = button("+ Text", "Text-Baustein anhängen", add({ kind: "text", value: "" }));
     // Vorgewählt ist der Sensor des Auslösers, änderbar bleibt er.
-    const addSensor = button("+ Sensor", "Sensor-Baustein anhängen", () =>
-      add({ kind: "sensor", value: isEvent(rule.sensor_key) ? (rule.check_key ?? "") : rule.sensor_key })()
-    );
+    const addSensor = button("+ Sensor", "Sensor-Baustein anhängen", () => {
+      const key = isEvent(rule.sensor_key) ? (rule.check_key ?? "") : rule.sensor_key;
+      add({ kind: usualKind(key), value: key })();
+    });
     addText.className = addSensor.className = "btn btn-secondary btn-sm";
     box.replaceChildren(...blocks, addText, addSensor);
   };
@@ -472,7 +493,7 @@ function defaultParts(rule: AlertRule, before: string) {
   if (!rule.parts.some((p) => p.kind === "text")) rule.parts.unshift({ kind: "text", value: "" });
   // Werte mit fester Auswahl (z. B. Ruhig/Alarm) behalten die Auswahl in der Bedingung.
   if (!sensors.find((s) => s.key === key)?.options?.length && !rule.parts.some((p) => p.value === key)) {
-    rule.parts.push({ kind: "sensor", value: key });
+    rule.parts.push({ kind: usualKind(key), value: key });
   }
 }
 

@@ -1049,7 +1049,7 @@ input:focus,
   display: none;
 }
 
-.part-minutes {
+.part-option {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1058,7 +1058,7 @@ input:focus,
   white-space: nowrap;
 }
 
-.part-minutes.hidden {
+.part-option.hidden {
   display: none;
 }
 
