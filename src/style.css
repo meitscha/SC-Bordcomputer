@@ -796,6 +796,8 @@ input:focus,
 
 /* Platz für den längsten Sensornamen. */
 .alert-line > .picker,
+.alert-condition > .picker,
+.alert-and-row > .picker,
 .part-sensor .picker {
   width: 335px;
   max-width: 100%;
@@ -1128,8 +1130,35 @@ input:focus,
   gap: 8px;
 }
 
+/* Bei wenig Platz wird die Sensorauswahl schmaler, damit die Zeile nicht umbricht. */
+.alert-body .alert-line > .picker,
+.alert-condition > .picker,
+.alert-and-row > .picker {
+  flex: 1 1 190px;
+  max-width: 335px;
+}
+
+.alert-and-row {
+  width: 100%;
+}
+
+/* Die erste Bedingung steht in derselben Zeile wie der Auslöser. */
+.alert-condition {
+  display: contents;
+}
+
+/* Bei Ereignissen kommt noch ein Sensor dazu, das braucht eine eigene Zeile. */
+.alert-condition.is-own-line {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 8px;
+}
+
 .alert-and-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1138,10 +1167,9 @@ input:focus,
   margin-left: 0;
 }
 
-/* So breit wie das Wertfeld der ersten Zeile. */
 .alert-and-row > .alert-value {
   flex: none;
-  width: 150px;
+  width: 130px;
 }
 
 .alert-line .alert-arrow {

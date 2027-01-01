@@ -64,7 +64,7 @@ fn shard_region(shard_id: &str) -> Option<&'static str> {
 }
 
 /// Dieselben Texte, die `sensors.rs` und `shard_region` liefern.
-fn known_values(key: &str, component: &str) -> Vec<String> {
+pub(crate) fn known_values(key: &str, component: &str) -> Vec<String> {
     let values: &[&str] = match key {
         _ if component == "binary_sensor" => &["an", "aus"],
         _ if key.starts_with("warn_") => &["Ruhig", "Warnung", "Alarm"],

@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 // Tab „Warnungen“: Regeln, die Windows vorliest.
 
 interface Condition {
+  // Anderer Sensor als beim Auslöser, leer = derselbe Wert.
+  sensor_key?: string;
   condition: string;
   value: string;
 }
@@ -119,6 +121,19 @@ function conditionFields(options: string[][], target: { condition: string }, fix
   return { word, arrow, show };
 }
 
+// Zahlen ohne Einheit; alle übrigen Sensoren ohne Einheit liefern Text oder feste Zustände.
+const PLAIN_NUMBERS = [
+  "server_hitches", "radiation", "crime_stat", "contract_revision", "weapon_count", "weapons_ready",
+  "weapon_preset_number", "weapons_powered", "weapons_in_preset", "decoys", "noise",
+];
+const isNumber = (info: SensorInfo) => !!info.unit || PLAIN_NUMBERS.includes(info.key);
+
+// Texte und feste Zustände können nicht sinken oder steigen, dort gibt es nur gleich und nicht gleich.
+function conditionsFor(info: SensorInfo | undefined, current: string): string[][] {
+  const word = splitCondition(current)[0];
+  return CONDITIONS.filter(([v]) => !info || isNumber(info) || v === "equals" || v === "differs" || v === word);
+}
+
 // Übliche Bedingung je Sensor, als Vorschlag bei der Auswahl.
 const USUAL_VALUES: Record<string, string> = {
   game_state: "Im Spiel",
@@ -148,7 +163,7 @@ function usualCondition(info?: SensorInfo): { condition: string; value: string }
     return { condition: "equals", value: USUALLY_OFF.test(info.key) ? "aus" : "an" };
   if (options.length) return { condition: "equals", value: USUAL_VALUES[info.key] ?? "" };
   if (USUALLY_ABOVE.test(info.key)) return { condition: "above", value: "" };
-  const counted = info.unit || info.key === "decoys" || info.key === "noise";
+  const counted = info.unit || /^(decoys|noise|weapons_ready|weapons_powered)$/.test(info.key);
   return { condition: counted ? "below" : "equals", value: "" };
 }
 
@@ -237,6 +252,41 @@ function fillSelect(select: HTMLSelectElement, options: string[][], value: strin
     select.add(new Option(`${value} (nicht gefunden)`, value));
   }
   select.value = value;
+}
+
+// Feld für den Vergleichswert: Auswahl bei festen Werten, sonst freie Eingabe.
+function valueField(info: SensorInfo | undefined, target: { value: string }): HTMLInputElement | HTMLSelectElement {
+  const known = info?.options ?? [];
+  let field: HTMLInputElement | HTMLSelectElement;
+  if (known.length) {
+    field = document.createElement("select");
+    field.className = "select-input";
+    // Ältere Schreibweisen wie "ruhig" auf den bekannten Eintrag legen.
+    const match = known.find((v) => v.toLowerCase() === target.value.trim().toLowerCase());
+    fillSelect(field, [["", "Wert …"], ...known.map((v) => [v, v])], match ?? target.value);
+  } else {
+    field = document.createElement("input");
+    field.type = "text";
+    field.className = "alert-value";
+    field.value = target.value;
+    field.placeholder = info?.unit ? `Wert in ${info.unit}` : "Wert";
+  }
+  field.addEventListener("input", () => {
+    target.value = field.value;
+    scheduleSave();
+  });
+  return field;
+}
+
+// Aktueller Wert, wird laufend nachgezogen.
+function nowLabel(key: string): HTMLElement {
+  const now = document.createElement("small");
+  now.className = "alert-now";
+  if (key) {
+    now.dataset.alertSensor = key;
+    now.textContent = formatValue(key, liveValues[key]);
+  }
+  return now;
 }
 
 function renderPill() {
@@ -449,7 +499,8 @@ function summary(rule: AlertRule): { title: string; text: string } {
   }
   for (const more of rule.condition ? (rule.also ?? []) : []) {
     const word = conditionWords(more.condition);
-    if (word && more.value) title += ` und ${word} ${more.value}`;
+    const other = more.sensor_key ? `${sensorName(more.sensor_key)} ` : "";
+    if (word && more.value) title += ` und ${other}${word} ${more.value}`;
   }
   if (rule.delay) title += ` · nach ${rule.delay} s`;
   const text = rule.parts
@@ -606,7 +657,11 @@ function ruleRow(rule: AlertRule): HTMLElement {
     if (e.key === "Escape") storeName(false);
   });
 
+  // Erste Bedingung, steht mit im Auslöser; die "und"-Zeilen kommen darunter.
   const conditionLine = document.createElement("div");
+  const andLine = document.createElement("div");
+  // Bedingungen zum alten Wert passen nicht zum neuen, die mit eigenem Sensor bleiben.
+  const keepOwnSensors = () => (rule.also = (rule.also ?? []).filter((m) => m.sensor_key));
   const parts = partsEditor(rule);
   // Ereignisse vergleichen mit einem frei gewählten Sensor, Sensorwarnungen mit sich selbst.
   const showCondition = () => {
@@ -616,14 +671,17 @@ function ruleRow(rule: AlertRule): HTMLElement {
     const first = event ? [["", "immer (ohne Bedingung)"]] : rule.condition ? [] : [["", "Bedingung …"]];
     // Verglichen wird bei Ereignissen mit dem gewählten Sensor.
     const source = () => (event ? (rule.check_key ?? "") : rule.sensor_key);
+    const sourceInfo = () => sensors.find((s) => s.key === source());
     const condition = conditionFields(
-      quantumEnd ? CONDITIONS : [...first, ...CONDITIONS],
+      [...(quantumEnd ? [] : first), ...conditionsFor(sourceInfo(), rule.condition)],
       rule,
-      () => !!sensors.find((s) => s.key === source())?.options?.length,
+      () => {
+        const info = sourceInfo();
+        return !!info && !isNumber(info);
+      },
       () => {
         value.classList.toggle("hidden", event && !rule.condition);
         if (event) showExtras();
-        showHint();
         showAnd();
         refresh();
         scheduleSave();
@@ -631,42 +689,10 @@ function ruleRow(rule: AlertRule): HTMLElement {
     );
     const value = document.createElement("span");
     value.className = "alert-value-box";
-    const hint = document.createElement("small");
-    hint.className = "alert-now";
-    hint.textContent = "Bei diesem Wert wird ausgelöst.";
-    // Bei > und < zählt der Wert selbst nicht mit.
-    const showHint = () => hint.classList.toggle("hidden", splitCondition(rule.condition)[1] !== "");
     const showValue = () => {
-      showHint();
       const key = source();
       const info = sensors.find((s) => s.key === key);
-      const known = info?.options ?? [];
-      let field: HTMLInputElement | HTMLSelectElement;
-      if (known.length) {
-        field = document.createElement("select");
-        field.className = "select-input";
-        // Ältere Schreibweisen wie "ruhig" auf den bekannten Eintrag legen.
-        const match = known.find((v) => v.toLowerCase() === rule.value.trim().toLowerCase());
-        fillSelect(field, [["", "Wert …"], ...known.map((v) => [v, v])], match ?? rule.value);
-      } else {
-        field = document.createElement("input");
-        field.type = "text";
-        field.className = "alert-value";
-        field.value = rule.value;
-        field.placeholder = info?.unit ? `Wert in ${info.unit}` : "Wert";
-      }
-      field.addEventListener("input", () => {
-        rule.value = field.value;
-        scheduleSave();
-      });
-      const now = document.createElement("small");
-      now.className = "alert-now";
-      if (key) {
-        now.dataset.alertSensor = key;
-        now.textContent = formatValue(key, liveValues[key]);
-      }
-      // Bei fester Auswahl (z. B. Ruhig/Alarm) erklärt sich das Feld selbst.
-      value.replaceChildren(field, ...(known.length ? [] : [hint]), now);
+      value.replaceChildren(valueField(info, rule), nowLabel(key));
     };
 
     const check = sensorPicker(
@@ -674,10 +700,11 @@ function ruleRow(rule: AlertRule): HTMLElement {
       (key) => {
         rule.check_key = key;
         rule.value = "";
-        rule.also = [];
-        condition.show();
-        showValue();
-        showAnd();
+        keepOwnSensors();
+        const info = sourceInfo();
+        // "sinkt" passt nicht mehr, wenn der neue Sensor keine Zahl liefert.
+        if (info && !isNumber(info) && !["equals", "differs"].includes(rule.condition)) rule.condition = "equals";
+        showCondition();
         refresh();
         scheduleSave();
       },
@@ -685,45 +712,50 @@ function ruleRow(rule: AlertRule): HTMLElement {
     );
     check.classList.add("alert-check");
 
-    // Weitere "und"-Zeilen zum selben Wert, "+ und" hängt eine an.
+    // Weitere "und"-Zeilen, jede mit eigenem Sensor; vorgewählt ist der des Auslösers.
     const and = document.createElement("div");
     and.className = "alert-and";
-    const andRow = (more: Condition, key: string, label: string) => {
+    const andRow = (more: Condition) => {
+      const key = more.sensor_key || source();
       const info = sensors.find((s) => s.key === key);
-      const known = info?.options ?? [];
       const line = document.createElement("div");
       line.className = "alert-and-row";
       const caption = document.createElement("small");
-      caption.textContent = label;
-      const { word, arrow } = conditionFields([["", "Bedingung …"], ...CONDITIONS], more, () => known.length > 0, () => {
-        refresh();
-        scheduleSave();
-      });
-      let limit: HTMLInputElement | HTMLSelectElement;
-      if (known.length) {
-        limit = document.createElement("select");
-        limit.className = "select-input";
-        fillSelect(limit, [["", "Wert …"], ...known.map((v) => [v, v])], more.value);
-      } else {
-        limit = document.createElement("input");
-        limit.type = "text";
-        limit.className = "alert-value";
-        limit.value = more.value;
-        limit.placeholder = info?.unit ? `Wert in ${info.unit}` : "Wert";
-      }
-      limit.addEventListener("input", () => {
-        more.value = limit.value;
-        scheduleSave();
-      });
-      line.append(caption, word, arrow, limit);
+      caption.textContent = "und";
+      const picker = sensorPicker(
+        key,
+        (chosen) => {
+          if (chosen === key) return;
+          more.sensor_key = chosen === source() ? "" : chosen;
+          Object.assign(more, usualCondition(sensors.find((s) => s.key === chosen)));
+          // Welcher Zustand zählt, hängt von der Warnung ab: lieber selbst wählen lassen.
+          if (chosen in USUAL_VALUES) more.value = "";
+          showAnd();
+          refresh();
+          scheduleSave();
+        },
+        sensors.filter((s) => !isEvent(s.key))
+      );
+      const { word, arrow } = conditionFields(
+        [["", "Bedingung …"], ...conditionsFor(info, more.condition)],
+        more,
+        () => !!info && !isNumber(info),
+        () => {
+          refresh();
+          scheduleSave();
+        }
+      );
+      line.append(caption, picker, word, arrow, valueField(info, more));
+      // Der Wert des Auslösers steht schon oben.
+      if (more.sensor_key) line.append(nowLabel(key));
       return line;
     };
     const showAnd = () => {
       const rows: HTMLElement[] = [];
-      // Ohne erste Bedingung gibt es zum selben Wert nichts zu ergänzen.
+      // Ohne erste Bedingung gibt es nichts zu ergänzen.
       if (rule.condition) {
         for (const more of rule.also ?? []) {
-          const line = andRow(more, source(), "und");
+          const line = andRow(more);
           const remove = document.createElement("button");
           remove.type = "button";
           remove.className = "alert-key-clear";
@@ -741,7 +773,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
         add.type = "button";
         add.className = "btn btn-secondary btn-sm";
         add.textContent = "+ und";
-        add.title = "Weitere Bedingung zum selben Wert";
+        add.title = "Weitere Bedingung, auch zu einem anderen Sensor";
         add.addEventListener("click", () => {
           (rule.also ??= []).push({ condition: "", value: "" });
           showAnd();
@@ -763,7 +795,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
         rows.push(line);
       }
       and.replaceChildren(...rows);
-      and.classList.toggle("hidden", rows.length === 0);
+      andLine.classList.toggle("hidden", rows.length === 0);
     };
 
     const showExtras = () => check.classList.toggle("hidden", !rule.condition);
@@ -773,9 +805,13 @@ function ruleRow(rule: AlertRule): HTMLElement {
     showValue();
     showAnd();
 
-    const fields = event ? [check, condition.word, condition.arrow, value] : [condition.word, condition.arrow, value];
+    const when = document.createElement("small");
+    when.textContent = quantumEnd ? "auslösen, wenn" : "nur wenn";
+    const fields = event ? [when, check, condition.word, condition.arrow, value] : [condition.word, condition.arrow, value];
     // Ohne Bedingung steht beim Ereignis nur die Auswahl "immer" da.
-    conditionLine.replaceChildren(field(quantumEnd ? "Auslösen, wenn" : event ? "Nur wenn" : "Wenn der Wert", ...fields, and));
+    conditionLine.className = event ? "alert-condition is-own-line" : "alert-condition";
+    conditionLine.replaceChildren(...fields);
+    andLine.replaceChildren(field("Weitere Bedingungen", and));
     parts.render();
   };
 
@@ -784,7 +820,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
     // Ein Wert des alten Sensors passt nicht zum neuen.
     if (before && before !== key) {
       rule.value = "";
-      rule.also = [];
+      keepOwnSensors();
     }
     rule.sensor_key = key;
     if (key === QUANTUM_END) {
@@ -805,16 +841,7 @@ function ruleRow(rule: AlertRule): HTMLElement {
   const standard = document.createElement("small");
   standard.className = "alert-now";
   const showStandard = () => {
-    const key = isEvent(rule.sensor_key) ? "" : rule.sensor_key;
-    delete standard.dataset.alertSensor;
-    if (FULL_BY_DEFAULT.includes(key)) {
-      standard.textContent = "Standard: 100 %";
-    } else if (key) {
-      standard.dataset.alertSensor = key;
-      standard.textContent = formatValue(key, liveValues[key]);
-    } else {
-      standard.textContent = "";
-    }
+    standard.textContent = FULL_BY_DEFAULT.includes(rule.sensor_key) ? "Standard: 100 %" : "";
   };
   showStandard();
   showCondition();
@@ -877,8 +904,8 @@ function ruleRow(rule: AlertRule): HTMLElement {
   times.append(time("Verzögerung", delay, delayHint), time("Sperrzeit", pause, pauseHint));
 
   body.append(
-    field("Auslöser", trigger, standard),
-    conditionLine,
+    field("Auslöser", trigger, conditionLine, standard),
+    andLine,
     times,
     field("Ansage", parts.box),
     remove

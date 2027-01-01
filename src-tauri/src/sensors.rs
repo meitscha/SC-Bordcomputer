@@ -2246,6 +2246,19 @@ mod tests {
         for key in vals.keys() {
             assert!(SENSORS.iter().any(|s| s.key == key), "Wert ohne Sensor: {key}");
         }
+        // Die Auswahl bei den Warnungen richtet sich nach Art, Einheit und festen Werten.
+        for s in SENSORS {
+            let options = crate::bridge::known_values(s.key, s.ha_component);
+            match vals.get(s.key) {
+                Some(Value::Bool(_)) => assert_eq!(s.ha_component, "binary_sensor", "{}", s.key),
+                Some(Value::Number(_)) => assert!(options.is_empty(), "{}", s.key),
+                Some(Value::String(v)) => {
+                    assert!(s.unit.is_none(), "{}", s.key);
+                    assert!(options.is_empty() || options.contains(v), "{}: {v}", s.key);
+                }
+                _ => {}
+            }
+        }
     }
 }
 

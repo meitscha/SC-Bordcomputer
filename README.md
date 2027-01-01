@@ -11,7 +11,7 @@ Die fertige `sc-bordcomputer.exe` liegt unter **Releases**. Sie ist nicht signie
 ## Funktionen
 
 - **Warnungen aus Bausteinen:** Auslöser (Sensor oder Ereignis) wählen und den Satz aus Text- und Sensor-Bausteinen zusammensetzen.
-- **Bedingungen:** beim Auswählen eines Sensors ist die übliche Bedingung schon vorausgefüllt; mit **+ und** kommen weitere dazu (z. B. „Gesundheit unter 20 und nicht 0“).
+- **Bedingungen:** beim Auswählen eines Sensors ist die übliche Bedingung schon vorausgefüllt; mit **+ und** kommen weitere dazu, auch zu einem anderen Sensor (z. B. „Höhe über Grund unter 200 und Fahrwerk ist gleich Eingefahren“).
 - **Verzögerung:** eine Warnung kann ein paar Sekunden warten. Erholt sich der Wert in der Wartezeit, kommt keine Ansage.
 - **Sperrzeit:** so viele Sekunden bleibt dieselbe Warnung danach still, einstellbar je Warnung (Standard: 30 bei Sensoren, 0 bei Ereignissen).
 - **Standardmeldungen:** Begrüßung mit Shard-Region und Ort (nach 3 Sekunden), Gesundheit und Durst unter 20 %, Rakete, Beschuss und Quantumreise (Start mit Flugzeit in Minuten und kurz vor Ankunft).

@@ -25,7 +25,7 @@ pub struct AlertRule {
     /// "not_less"; bei Ereignissen auch leer
     pub condition: String,
     pub value: String,
-    /// Weitere Bedingungen auf denselben Wert, alle müssen zutreffen.
+    /// Weitere Bedingungen, alle müssen zutreffen.
     pub also: Vec<Condition>,
     /// Sekunden Wartezeit vor der Ansage, 0 = sofort.
     pub delay: u32,
@@ -46,6 +46,8 @@ pub struct AlertRule {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Condition {
+    /// Anderer Sensor als beim Auslöser, leer = derselbe Wert
+    pub sensor_key: String,
     /// Wie bei der Regel
     pub condition: String,
     pub value: String,
@@ -266,7 +268,7 @@ fn upgrade(settings: &mut AlertSettings) -> bool {
             },
             // Beim Tod fällt das Leben auf 0, das ist keine Warnung mehr.
             also: if sensor_key == "health" {
-                vec![Condition { condition: "differs".into(), value: "0".into() }]
+                vec![Condition { condition: "differs".into(), value: "0".into(), ..Condition::default() }]
             } else {
                 Vec::new()
             },
@@ -311,12 +313,17 @@ fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
-fn condition_met(rule: &AlertRule, current: &Value) -> bool {
+/// `latest` sind die letzten Werte aller Sensoren, für "und"-Zeilen mit eigenem Sensor.
+fn condition_met(rule: &AlertRule, current: &Value, latest: &HashMap<String, Value>) -> bool {
     // Halb ausgefüllte Zeilen zählen nicht.
     rule.also
         .iter()
         .filter(|c| !c.condition.is_empty() && !c.value.trim().is_empty())
-        .all(|c| compare(&c.condition, &c.value, current))
+        .all(|c| {
+            // Ein noch unbekannter Wert passt nie, dann bleibt die Warnung still.
+            let value = if c.sensor_key.is_empty() { Some(current) } else { latest.get(&c.sensor_key) };
+            value.is_some_and(|v| compare(&c.condition, &c.value, v))
+        })
         && compare(&rule.condition, &rule.value, current)
 }
 
@@ -464,7 +471,7 @@ fn rules_for_events<'a>(
         .filter(|r| {
             r.condition.is_empty()
                 || r.check_key.is_empty()
-                || values.get(&r.check_key).is_some_and(|v| condition_met(r, v))
+                || values.get(&r.check_key).is_some_and(|v| condition_met(r, v, values))
         })
         .collect()
 }
@@ -566,7 +573,7 @@ impl AlertEngine {
                 continue;
             };
             let state = self.states.entry(rule.id.clone()).or_default();
-            if !condition_met(rule, current) {
+            if !condition_met(rule, current, &self.latest) {
                 // Erholt sich der Wert in der Wartezeit, entfällt die Ansage.
                 if let Some(at) = self.pending.iter().position(|(id, _)| *id == rule.id) {
                     self.pending.remove(at);
@@ -617,7 +624,7 @@ impl AlertEngine {
             // Eine Restzeit von 0 heißt "noch nicht berechnet" und zählt nicht.
             let met = values.get(&rule.check_key).is_some_and(|v| {
                 (rule.check_key != "quantum_eta" || v.as_f64().is_some_and(|n| n > 0.0))
-                    && condition_met(rule, v)
+                    && condition_met(rule, v, &self.latest)
             });
             // Die Restzeit muss in diesem Flug schon über der Grenze gelegen haben.
             if let Some(v) = values.get(&rule.check_key) {
@@ -1116,12 +1123,55 @@ mod tests {
         assert_eq!(r.parts.len(), 2);
     }
 
+    fn condition_met(rule: &AlertRule, current: &Value) -> bool {
+        super::condition_met(rule, current, &HashMap::new())
+    }
+
+    #[test]
+    fn further_condition_can_check_another_sensor() {
+        let mut r = rule("radar_altitude", "below", "200", "Fahrwerk ausfahren");
+        r.also = vec![Condition {
+            sensor_key: "gear".into(),
+            condition: "equals".into(),
+            value: "Eingefahren".into(),
+        }];
+        let rules = [r];
+        let t = Instant::now();
+        let run = |frames: &[(f64, Option<&str>)]| {
+            let mut engine = AlertEngine::default();
+            frames
+                .iter()
+                .map(|(m, gear)| {
+                    let mut v = values("radar_altitude", json!(m));
+                    if let Some(g) = gear {
+                        v.insert("gear".into(), json!(g));
+                    }
+                    engine.evaluate(&rules, &v, t).len()
+                })
+                .collect::<Vec<_>>()
+        };
+        let (up, down) = (Some("Eingefahren"), Some("Ausgefahren"));
+        // Anflug mit eingefahrenem Fahrwerk; fehlt es im Paket, zählt der letzte Stand.
+        assert_eq!(run(&[(900.0, up), (190.0, up), (150.0, down), (120.0, up)]), [0, 1, 0, 0]);
+        assert_eq!(run(&[(900.0, up), (190.0, None)]), [0, 1]);
+        // Schon ausgefahren oder unbekannt: still, auch beim Abheben und Einfahren danach.
+        assert_eq!(run(&[(900.0, down), (190.0, down), (3.7, down), (60.0, up)]), [0, 0, 0, 0]);
+        assert_eq!(run(&[(900.0, None), (190.0, None)]), [0, 0]);
+    }
+
+    #[test]
+    fn old_rules_without_own_sensor_still_load() {
+        let c: Condition = serde_json::from_str(r#"{"condition":"greater","value":"20"}"#).unwrap();
+        assert!(c.sensor_key.is_empty());
+    }
+
     #[test]
     fn further_conditions_must_all_match() {
         let mut r = rule("health", "below", "20", "Leben niedrig");
         let not = |value: &str| Condition {
             condition: "differs".into(),
             value: value.into(),
+            ..Condition::default()
         };
         r.also = vec![not("0"), not("10")];
         assert!(!condition_met(&r, &Value::from(0)));
@@ -1149,7 +1199,7 @@ mod tests {
     #[test]
     fn gear_reminder_speaks_on_approach_but_not_on_the_ground() {
         let mut r = rule("radar_altitude", "below", "200", "Fahrwerk ausfahren");
-        r.also = vec![Condition { condition: "greater".into(), value: "5".into() }];
+        r.also = vec![Condition { condition: "greater".into(), value: "5".into(), ..Condition::default() }];
         let rules = [r];
         let mut engine = AlertEngine::default();
         let start = Instant::now();
@@ -1444,7 +1494,7 @@ mod tests {
     #[test]
     fn new_ship_on_the_ground_does_not_announce_the_approach() {
         let mut r = rule("radar_altitude", "below", "200", "Fahrwerk ausfahren");
-        r.also = vec![Condition { condition: "greater".into(), value: "10".into() }];
+        r.also = vec![Condition { condition: "greater".into(), value: "10".into(), ..Condition::default() }];
         let rules = [r];
         let mut engine = AlertEngine::default();
         let t = Instant::now();
