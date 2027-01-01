@@ -119,6 +119,27 @@ fn reset_alert_rules(state: State<'_, Arc<SharedState>>) -> Result<AlertSettings
     state.alerts.reset_rules()
 }
 
+#[tauri::command]
+async fn check_update(app: AppHandle, agreed: bool) {
+    update::check(app, agreed).await;
+}
+
+/// Die stille Prüfung beim Start: nur die Nummer, ohne Meldungsfenster.
+#[tauri::command]
+async fn find_update(app: AppHandle) -> Result<Option<String>, String> {
+    update::newer_version(&app).await
+}
+
+/// Eigener Weg, damit der Schalter die Verbindung zum Spiel nicht neu aufbaut.
+#[tauri::command]
+async fn set_update_check(state: State<'_, Arc<SharedState>>, enabled: bool) -> Result<(), String> {
+    let mut config = state.config.write().await;
+    let changed = AppConfig { update_check: enabled, ..config.clone() };
+    save_config(&changed)?;
+    *config = changed;
+    Ok(())
+}
+
 /// Das Häkchen im Menü neben der Uhr.
 struct TrayToggle(CheckMenuItem<tauri::Wry>);
 
@@ -256,7 +277,7 @@ pub fn run() {
                     "open" => show_main_window(app),
                     "toggle" => toggle_alerts(app),
                     "update" => {
-                        tauri::async_runtime::spawn(update::check(app.clone()));
+                        tauri::async_runtime::spawn(update::check(app.clone(), false));
                     }
                     "quit" => {
                         app.exit(0);
@@ -314,6 +335,9 @@ pub fn run() {
             get_alerts,
             save_alerts,
             reset_alert_rules,
+            check_update,
+            find_update,
+            set_update_check,
             set_alerts_enabled,
             test_alert,
             preview_alert,

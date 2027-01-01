@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::AppHandle;
 
@@ -123,41 +124,79 @@ pub fn cleanup() {
     });
 }
 
-pub async fn check(app: AppHandle) {
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
+/// Solange eine Prüfung oder ihr Meldungsfenster offen ist, startet keine zweite.
+struct Checking;
+
+impl Checking {
+    fn start() -> Option<Self> {
+        (!CHECKING.swap(true, Ordering::SeqCst)).then_some(Self)
+    }
+}
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        CHECKING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Aus dem Menü neben der Uhr und per Klick auf die Versionsnummer.
+/// `agreed`: Im Programmfenster wurde schon zugestimmt, dann ohne Rückfrage.
+pub async fn check(app: AppHandle, agreed: bool) {
+    let Some(checking) = Checking::start() else { return };
     let current = app.package_info().version.to_string();
     let latest = latest_release().await;
     // Die Meldungsfenster warten auf den Klick und brauchen deshalb einen eigenen Thread.
-    std::thread::spawn(move || match latest {
-        Ok(release) if numbers(&release.version) > numbers(&current) => {
-            let question = format!(
-                "Version {} gefunden, wollen Sie aktualisieren?\n\nDie App lädt die neue Version herunter ({} MB) und startet danach neu.",
-                release.version,
-                release.size / 1_000_000
-            );
-            if !ask(&question) {
-                return;
-            }
-            // Das Logo zeigt, dass gerade geladen wird.
-            crate::splash::show(600);
-            let result = tauri::async_runtime::block_on(install(&release));
-            crate::splash::close();
-            let started = result.and_then(|exe| {
-                std::process::Command::new(exe).arg(crate::single::RESTART).spawn().map_err(|e| e.to_string())
-            });
-            match started {
-                Ok(_) => app.exit(0),
-                Err(e) => {
-                    if ask(&format!(
-                        "Das Update hat nicht geklappt.\n\n{e}\n\nDownload-Seite öffnen?"
-                    )) {
-                        open_page();
-                    }
+    std::thread::spawn(move || {
+        let _checking = checking;
+        match latest {
+            Ok(release) if is_newer(&release, &current) => {
+                if agreed || ask(&question(&release)) {
+                    run(&app, &release);
                 }
             }
+            Ok(_) => inform("Es gibt keine neue Version."),
+            Err(e) => inform(&format!("Die Prüfung ist nicht möglich.\n\n{e}")),
         }
-        Ok(_) => inform("Es gibt keine neue Version."),
-        Err(e) => inform(&format!("Die Prüfung ist nicht möglich.\n\n{e}")),
     });
+}
+
+fn is_newer(release: &Release, current: &str) -> bool {
+    numbers(&release.version) > numbers(current)
+}
+
+/// Für den Hinweis im Fenster: die neue Versionsnummer, falls es eine gibt.
+pub async fn newer_version(app: &AppHandle) -> Result<Option<String>, String> {
+    let current = app.package_info().version.to_string();
+    let release = latest_release().await?;
+    Ok(is_newer(&release, &current).then_some(release.version))
+}
+
+fn question(release: &Release) -> String {
+    format!(
+        "Version {} gefunden, wollen Sie aktualisieren?\n\nDie App lädt die neue Version herunter ({} MB) und startet danach neu.",
+        release.version,
+        release.size / 1_000_000
+    )
+}
+
+fn run(app: &AppHandle, release: &Release) {
+    // Das Logo zeigt, dass gerade geladen wird.
+    crate::splash::show(600);
+    let result = tauri::async_runtime::block_on(install(release));
+    crate::splash::close();
+    let started = result.and_then(|exe| {
+        std::process::Command::new(exe).arg(crate::single::RESTART).spawn().map_err(|e| e.to_string())
+    });
+    match started {
+        Ok(_) => app.exit(0),
+        Err(e) => {
+            if ask(&format!("Das Update hat nicht geklappt.\n\n{e}\n\nDownload-Seite öffnen?")) {
+                open_page();
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -206,7 +245,16 @@ pub(crate) fn inform(text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{numbers, parse_release, swap, verify};
+    use super::{numbers, Checking, parse_release, swap, verify};
+
+    #[test]
+    fn only_one_check_at_a_time() {
+        let first = Checking::start();
+        assert!(first.is_some());
+        assert!(Checking::start().is_none());
+        drop(first);
+        assert!(Checking::start().is_some());
+    }
 
     const HASH_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 

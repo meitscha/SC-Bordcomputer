@@ -12,7 +12,7 @@
         <div class="brand">
           <img class="brand-badge" src="/logo.png" alt="" />
           <div>
-            <h1>SC Bordcomputer <span id="app-version" class="app-version"></span></h1>
+            <h1>SC Bordcomputer <button id="app-version" class="app-version version-check" type="button" title="Auf neue Version prüfen"></button> <button id="update-hint" class="update-hint hidden" type="button"></button></h1>
             <p class="subtitle">Sprachwarnungen für Star Citizen</p>
           </div>
         </div>
@@ -73,7 +73,9 @@
               <ul>
                 <li>Wähle einen Sensor oder ein Ereignis als Auslöser.</li>
                 <li>Die übliche Bedingung ist schon vorausgefüllt. Mit <strong>+ und</strong> fügst du weitere dazu, zum Beispiel „Gesundheit unter 20 <em>und</em> nicht 0“.</li>
+                <li>Bei „ist gleich“ und „ist nicht“ schaltet der kleine Knopf daneben auf <strong>&gt;</strong> (größer) oder <strong>&lt;</strong> (kleiner).</li>
                 <li>Mit der <strong>Verzögerung</strong> wartet die Ansage ein paar Sekunden. <strong>Erholt sich der Wert in der Wartezeit, kommt keine Ansage.</strong></li>
+                <li>Die <strong>Sperrzeit</strong> legt fest, wie viele Sekunden dieselbe Warnung danach still bleibt.</li>
                 <li>Setze den Satz aus Bausteinen zusammen: <strong>+ Text</strong> und <strong>+ Sensor</strong>.</li>
                 <li>Ein Klick auf eine Warnung klappt ihre Einstellungen auf.</li>
                 <li>Mit <strong>▶ Anhören</strong> hörst du, wie es klingt. Außerhalb des Spiels liefern nicht alle Sensoren einen Wert, dann hörst du „nicht verfügbar“.</li>
@@ -191,6 +193,8 @@
                 <h2>Programm</h2>
               </div>
               <label class="switch switch-main"><input id="cfg-autostart" type="checkbox" role="switch" /><span><strong>Automatisch mit Windows starten</strong></span></label>
+              <label class="switch switch-main"><input id="cfg-update-check" type="checkbox" role="switch" /><span><strong>Beim Start nach neuer Version suchen</strong></span></label>
+              <p class="hint">Gibt es eine, erscheint beim Öffnen des Programms eine Meldung. Startet es im Hintergrund, bleibt es still. Selbst prüfen kannst du jederzeit mit einem Klick auf die Versionsnummer.</p>
               <p class="hint">Beim Minimieren und Schließen bleibt nur das Symbol rechts unten neben der Uhr.</p>
             </div>
           </div>
@@ -227,7 +231,7 @@
               <div class="card-header">
                 <h2>Datenschutz</h2>
               </div>
-              <p>Alles läuft auf deinem PC. Ins Internet geht die App nur, wenn du im Menü neben der Uhr auf „Auf neue Version prüfen“ klickst; dann fragt sie GitHub nach dem neuesten Release und lädt es auf Wunsch gleich herunter.</p>
+              <p>Alles läuft auf deinem PC. Ins Internet geht die App nur für Updates: Beim Start oder auf deinen Klick fragt sie GitHub nach der neuesten Version. Heruntergeladen wird erst, wenn du zustimmst. Die Prüfung beim Start kannst du unter <strong>Einstellungen</strong> ausschalten.</p>
             </div>
             <div class="card full-span">
               <div class="card-header">
@@ -260,6 +264,15 @@
         <div id="footer-status" class="footer-status">Bereit.</div>
       </footer>
     </div>
+
+    <dialog id="update-dialog" class="update-dialog">
+      <h2 id="update-title"></h2>
+      <p>Die App lädt die neue Version herunter und startet danach neu.</p>
+      <div class="update-actions">
+        <button id="btn-update-later" class="btn btn-secondary btn-sm" type="button">Später</button>
+        <button id="btn-update-now" class="btn btn-primary btn-sm" type="button">Aktualisieren</button>
+      </div>
+    </dialog>
 
     <div id="hover-tooltip" class="hover-tooltip hidden" role="tooltip">
       <div id="tt-title" class="tt-title"></div>

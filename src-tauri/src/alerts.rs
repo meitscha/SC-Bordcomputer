@@ -9,8 +9,9 @@ use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Mindestabstand, bevor dieselbe Regel erneut spricht (gegen Flattern am Schwellwert).
-const REPEAT_PAUSE: Duration = Duration::from_secs(30);
+/// Übliche Sperrzeit in Sekunden, bevor dieselbe Sensorwarnung erneut spricht
+/// (gegen Flattern am Schwellwert). Ereignisse haben ohne Angabe keine.
+const REPEAT_PAUSE: u32 = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,13 +21,16 @@ pub struct AlertRule {
     pub name: String,
     pub enabled: bool,
     pub sensor_key: String,
-    /// "below", "above", "equals" oder "differs"; bei Ereignissen auch leer
+    /// "below", "above", "equals", "differs", "greater", "less", "not_greater" oder
+    /// "not_less"; bei Ereignissen auch leer
     pub condition: String,
     pub value: String,
     /// Weitere Bedingungen auf denselben Wert, alle müssen zutreffen.
     pub also: Vec<Condition>,
     /// Sekunden Wartezeit vor der Ansage, 0 = sofort.
     pub delay: u32,
+    /// Sekunden, bis dieselbe Regel wieder sprechen darf; ohne Angabe gilt der Standard.
+    pub pause: Option<u32>,
     /// Nur bei Ereignissen: dieser Sensor wird mit der Bedingung verglichen.
     pub check_key: String,
     /// Bausteine, die nacheinander gesprochen werden
@@ -42,6 +46,7 @@ pub struct AlertRule {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Condition {
+    /// Wie bei der Regel
     pub condition: String,
     pub value: String,
 }
@@ -68,6 +73,7 @@ impl Default for AlertRule {
             value: String::new(),
             also: Vec::new(),
             delay: 0,
+            pause: None,
             check_key: String::new(),
             parts: Vec::new(),
             hotkey: Vec::new(),
@@ -316,9 +322,13 @@ fn condition_met(rule: &AlertRule, current: &Value) -> bool {
 
 fn compare(condition: &str, value: &str, current: &Value) -> bool {
     match condition {
-        "below" | "above" => match (current.as_f64(), parse_number(value)) {
-            (Some(now), Some(limit)) if condition == "below" => now <= limit,
-            (Some(now), Some(limit)) => now >= limit,
+        "below" | "above" | "greater" | "less" | "not_greater" | "not_less" => match (current.as_f64(), parse_number(value)) {
+            (Some(now), Some(limit)) => match condition {
+                "below" | "not_greater" => now <= limit,
+                "above" | "not_less" => now >= limit,
+                "greater" => now > limit,
+                _ => now < limit,
+            },
             _ => false,
         },
         "differs" => match current {
@@ -351,11 +361,30 @@ fn recovered(rule: &AlertRule, current: &Value) -> bool {
         .iter()
         .any(|s| s.key == rule.sensor_key && s.unit == Some("%"));
     match rule.condition.as_str() {
-        "below" if percent => now >= (limit + margin).min(100.0),
-        "below" => now >= limit + margin,
-        "above" => now <= limit - margin,
+        "below" | "less" | "not_greater" if percent => now >= (limit + margin).min(100.0),
+        "below" | "less" | "not_greater" => now >= limit + margin,
+        "above" | "greater" | "not_less" => now <= limit - margin,
         _ => true,
     }
+}
+
+/// "sinkt auf / unter" und "steigt auf / über" melden ein Überschreiten: Liegt der
+/// Wert gerade auf der anderen Seite der Grenze, kann es danach passieren.
+fn beyond_limit(rule: &AlertRule, current: &Value) -> bool {
+    match (current.as_f64(), parse_number(&rule.value)) {
+        (Some(now), Some(limit)) => match rule.condition.as_str() {
+            "below" => now > limit,
+            "above" => now < limit,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Durst und Gesundheit warnen auch, wenn sie beim Einloggen schon zu niedrig sind.
+fn needs_crossing(rule: &AlertRule) -> bool {
+    matches!(rule.condition.as_str(), "below" | "above")
+        && !matches!(rule.sensor_key.as_str(), "health" | "thirst")
 }
 
 fn spoken_value(key: &str, values: &HashMap<String, Value>) -> String {
@@ -459,6 +488,8 @@ const QUANTUM_END: &str = "event:quantum_end";
 /// Meldet den Start einer Quantumreise einmal pro Flug.
 #[derive(Default)]
 struct QuantumTrip {
+    /// Vor dem Flug gesehen; beim Verbinden mitten im Flug ist es kein Start.
+    ready: bool,
     started: bool,
 }
 
@@ -467,11 +498,11 @@ impl QuantumTrip {
         // Ohne Quantumstatus im Paket bleibt der bisherige Zustand.
         let state = values.get("quantum_state")?;
         if state.as_str() != Some("Quantumflug") {
-            *self = Self::default();
+            *self = Self { ready: true, started: false };
             return None;
         }
         let eta = values.get("quantum_eta")?.as_f64()?;
-        if !self.started && eta > ARRIVAL_SECONDS {
+        if self.ready && !self.started && eta > ARRIVAL_SECONDS {
             self.started = true;
             return Some("quantum_start");
         }
@@ -482,7 +513,18 @@ impl QuantumTrip {
 #[derive(Default)]
 struct RuleState {
     active: bool,
+    /// Lag der Wert schon auf der anderen Seite der Grenze? Nur dann kann er sie überschreiten.
+    was_beyond: bool,
     last_fired: Option<Instant>,
+}
+
+impl RuleState {
+    /// Läuft die Sperrzeit der Regel noch?
+    fn paused(&self, rule: &AlertRule, now: Instant) -> bool {
+        let usual = if rule.sensor_key.starts_with("event:") { 0 } else { REPEAT_PAUSE };
+        let pause = Duration::from_secs(u64::from(rule.pause.unwrap_or(usual)));
+        self.last_fired.is_some_and(|t| now.duration_since(t) < pause)
+    }
 }
 
 /// Meldet eine Regel nur beim Eintreten der Bedingung, nicht bei jedem Datenpaket.
@@ -533,12 +575,18 @@ impl AlertEngine {
                 if recovered(rule, current) {
                     state.active = false;
                 }
+                // Springt der Wert an der Bedingung vorbei (1000 m, dann neues Schiff am
+                // Boden), ist das Überschreiten vorbei und zählt beim Abheben nicht mehr.
+                if current.is_number() {
+                    state.was_beyond = beyond_limit(rule, current);
+                }
                 continue;
             }
-            let paused = state
-                .last_fired
-                .is_some_and(|t| now.duration_since(t) < REPEAT_PAUSE);
-            if !state.active && !paused {
+            // Beim Abheben liegt die Höhe auch unter 200 m, gesunken ist sie aber nicht.
+            if needs_crossing(rule) && !state.was_beyond {
+                continue;
+            }
+            if !state.active && !state.paused(rule, now) {
                 state.active = true;
                 state.last_fired = Some(now);
                 self.emit(rule, now, &mut out);
@@ -563,6 +611,7 @@ impl AlertEngine {
             let state = self.states.entry(rule.id.clone()).or_default();
             if !flight {
                 state.active = false;
+                state.was_beyond = false;
                 continue;
             }
             // Eine Restzeit von 0 heißt "noch nicht berechnet" und zählt nicht.
@@ -570,9 +619,17 @@ impl AlertEngine {
                 (rule.check_key != "quantum_eta" || v.as_f64().is_some_and(|n| n > 0.0))
                     && condition_met(rule, v)
             });
-            if met && !state.active {
+            // Die Restzeit muss in diesem Flug schon über der Grenze gelegen haben.
+            if let Some(v) = values.get(&rule.check_key) {
+                state.was_beyond |= beyond_limit(rule, v);
+            }
+            if met && !state.active && (state.was_beyond || !needs_crossing(rule)) {
+                // Auch in der Sperrzeit gilt der Flug als gemeldet, sonst käme die Ansage zu spät.
                 state.active = true;
-                self.emit(rule, now, &mut out);
+                if !state.paused(rule, now) {
+                    state.last_fired = Some(now);
+                    self.emit(rule, now, &mut out);
+                }
             }
         }
         out
@@ -596,6 +653,13 @@ impl AlertEngine {
     pub fn events(&mut self, rules: &[AlertRule], events: &[&str], now: Instant) -> Vec<String> {
         let mut out = Vec::new();
         for rule in rules_for_events(rules, events, &self.latest) {
+            let state = self.states.entry(rule.id.clone()).or_default();
+            if rule.sensor_key != QUANTUM_END {
+                if state.paused(rule, now) {
+                    continue;
+                }
+                state.last_fired = Some(now);
+            }
             self.emit(rule, now, &mut out);
         }
         out
@@ -970,6 +1034,7 @@ mod tests {
         let t = Instant::now();
         let low = values("thirst", json!(10.0));
         let high = values("thirst", json!(90.0));
+        engine.evaluate(&rules, &high, t);
         assert_eq!(engine.evaluate(&rules, &low, t).len(), 1);
         engine.evaluate(&rules, &high, t);
         assert!(engine.evaluate(&rules, &low, t + Duration::from_secs(5)).is_empty());
@@ -977,9 +1042,57 @@ mod tests {
     }
 
     #[test]
+    fn pause_is_adjustable_per_rule() {
+        let mut short = rule("warn_hit", "differs", "Ruhig", "Beschuss");
+        short.pause = Some(5);
+        let mut none = rule("warn_hit", "differs", "Ruhig", "Ohne Pause");
+        none.id = "r2".into();
+        none.pause = Some(0);
+        let mut usual = rule("warn_hit", "differs", "Ruhig", "Standard");
+        usual.id = "r3".into();
+        let rules = [short, none, usual];
+        let mut engine = AlertEngine::default();
+        let start = Instant::now();
+        let mut hit = |second: u64| {
+            let now = start + Duration::from_secs(second);
+            let said = engine.evaluate(&rules, &values("warn_hit", json!("Alarm")), now);
+            engine.evaluate(&rules, &values("warn_hit", json!("Ruhig")), now);
+            said
+        };
+        assert_eq!(hit(0), vec!["Beschuss", "Ohne Pause", "Standard"]);
+        assert_eq!(hit(4), vec!["Ohne Pause"]);
+        assert_eq!(hit(6), vec!["Beschuss", "Ohne Pause"]);
+        assert_eq!(hit(31), vec!["Beschuss", "Ohne Pause", "Standard"]);
+    }
+
+    #[test]
+    fn events_have_no_pause_unless_set() {
+        let mut limited = rule("event:death", "", "", "Mit Sperrzeit");
+        limited.pause = Some(60);
+        let mut free = rule("event:death", "", "", "Ohne");
+        free.id = "r2".into();
+        let rules = [limited, free];
+        let mut engine = AlertEngine::default();
+        let start = Instant::now();
+        let mut die = |second| engine.events(&rules, &["death"], start + Duration::from_secs(second));
+        assert_eq!(die(0), vec!["Mit Sperrzeit", "Ohne"]);
+        assert_eq!(die(10), vec!["Ohne"]);
+        assert_eq!(die(61), vec!["Mit Sperrzeit", "Ohne"]);
+    }
+
+    #[test]
+    fn saved_rules_without_pause_keep_the_default() {
+        let old: AlertRule = serde_json::from_value(json!({ "id": "a", "sensor_key": "health" })).unwrap();
+        assert_eq!(old.pause, None);
+    }
+
+    #[test]
     fn handles_above_and_equals() {
         let mut engine = AlertEngine::default();
         let t = Instant::now();
+        // Schon beim ersten Wert darüber ist noch kein Ansteigen.
+        assert!(engine.evaluate(&[rule("g", "above", "4,5", "G")], &values("g", json!(6.0)), t).is_empty());
+        engine.evaluate(&[rule("g", "above", "4,5", "G")], &values("g", json!(1.0)), t);
         assert_eq!(
             engine.evaluate(&[rule("g", "above", "4,5", "G")], &values("g", json!(6.0)), t),
             vec!["G"]
@@ -1021,6 +1134,43 @@ mod tests {
     }
 
     #[test]
+    fn greater_and_less_exclude_the_limit_itself() {
+        assert!(!compare("greater", "5", &json!(5.0)));
+        assert!(compare("greater", "5", &json!(5.1)));
+        assert!(!compare("less", "5", &json!(5.0)));
+        assert!(compare("less", "4,5", &json!(4.4)));
+        assert!(!compare("greater", "", &json!(5.0)));
+        assert!(compare("not_greater", "5", &json!(5.0)));
+        assert!(!compare("not_greater", "5", &json!(5.1)));
+        assert!(compare("not_less", "5", &json!(5.0)));
+        assert!(!compare("not_less", "5", &json!(4.9)));
+    }
+
+    #[test]
+    fn gear_reminder_speaks_on_approach_but_not_on_the_ground() {
+        let mut r = rule("radar_altitude", "below", "200", "Fahrwerk ausfahren");
+        r.also = vec![Condition { condition: "greater".into(), value: "5".into() }];
+        let rules = [r];
+        let mut engine = AlertEngine::default();
+        let start = Instant::now();
+        let mut said = |height: f64, minute: u64| {
+            let now = start + Duration::from_secs(60 * minute);
+            engine.evaluate(&rules, &values("radar_altitude", json!(height)), now).len()
+        };
+        // App am Boden gestartet: Abheben meldet nicht, erst der Anflug.
+        assert_eq!(said(0.0, 0), 0);
+        assert_eq!(said(60.0, 0), 0);
+        assert_eq!(said(190.0, 0), 0);
+        assert_eq!(said(1000.0, 1), 0);
+        assert_eq!(said(190.0, 2), 1);
+        assert_eq!(said(0.0, 3), 0);
+        // Wieder abheben nach der Landung bleibt still, der nächste Anflug meldet.
+        assert_eq!(said(50.0, 4), 0);
+        assert_eq!(said(1000.0, 5), 0);
+        assert_eq!(said(190.0, 6), 1);
+    }
+
+    #[test]
     fn delayed_rule_speaks_later_with_the_latest_value() {
         let mut r = rule("thirst", "below", "20", "Durst bei");
         r.parts.push(Part::Sensor("thirst".into()));
@@ -1029,6 +1179,7 @@ mod tests {
         let mut engine = AlertEngine::default();
         let start = Instant::now();
         let after = |s| start + Duration::from_secs(s);
+        engine.evaluate(&rules, &values("thirst", json!(90.0)), start);
         assert!(engine.evaluate(&rules, &values("thirst", json!(18.0)), start).is_empty());
         assert!(engine.evaluate(&rules, &values("thirst", json!(15.0)), after(2)).is_empty());
         assert!(engine.delayed(&rules, after(4)).is_empty());
@@ -1044,6 +1195,7 @@ mod tests {
         let mut engine = AlertEngine::default();
         let start = Instant::now();
         let after = |s| start + Duration::from_secs(s);
+        engine.evaluate(&rules, &values("thirst", json!(90.0)), start);
         engine.evaluate(&rules, &values("thirst", json!(18.0)), start);
         engine.evaluate(&rules, &values("thirst", json!(90.0)), after(2));
         assert!(engine.delayed(&rules, after(10)).is_empty());
@@ -1074,6 +1226,7 @@ mod tests {
             let now = start + Duration::from_secs(60 * minute);
             engine.evaluate(&rules, &values("server_fps", json!(fps)), now).len()
         };
+        assert_eq!(said(60.0, 0), 0);
         assert_eq!(said(19.0, 0), 1);
         assert_eq!(said(21.0, 1), 0);
         assert_eq!(said(19.0, 2), 0);
@@ -1086,6 +1239,12 @@ mod tests {
         let ping = rule("ping", "above", "100", "x");
         assert!(!recovered(&ping, &json!(95.0)));
         assert!(recovered(&ping, &json!(90.0)));
+        let faster = rule("ping", "greater", "100", "x");
+        assert!(!recovered(&faster, &json!(95.0)));
+        assert!(recovered(&faster, &json!(90.0)));
+        let slower = rule("ping", "less", "100", "x");
+        assert!(!recovered(&slower, &json!(105.0)));
+        assert!(recovered(&slower, &json!(110.0)));
         let health = rule("health", "below", "95", "x");
         assert!(recovered(&health, &json!(100.0)));
     }
@@ -1269,6 +1428,58 @@ mod tests {
         assert!(frame("Quantumflug", 2.0).is_empty());
         frame("Abkühlen", 0.0);
         assert_eq!(frame("Quantumflug", 10.0), vec!["Ankunft in 10 Sekunden"]);
+    }
+
+    #[test]
+    fn low_health_and_thirst_speak_right_after_login() {
+        let t = Instant::now();
+        for (key, expected) in [("health", 1), ("thirst", 1), ("radar_altitude", 0)] {
+            let rules = [rule(key, "below", "20", "x")];
+            let mut engine = AlertEngine::default();
+            assert_eq!(engine.evaluate(&rules, &values(key, json!(15.0)), t).len(), expected, "{key}");
+            assert!(engine.evaluate(&rules, &values(key, json!(14.0)), t).is_empty());
+        }
+    }
+
+    #[test]
+    fn new_ship_on_the_ground_does_not_announce_the_approach() {
+        let mut r = rule("radar_altitude", "below", "200", "Fahrwerk ausfahren");
+        r.also = vec![Condition { condition: "greater".into(), value: "10".into() }];
+        let rules = [r];
+        let mut engine = AlertEngine::default();
+        let t = Instant::now();
+        let mut said = |m: f64| engine.evaluate(&rules, &values("radar_altitude", json!(m)), t).len();
+        // Hoch geflogen, dann neues Schiff im Hangar: auch das Abheben bleibt still.
+        assert_eq!([said(1000.0), said(3.7), said(60.0), said(190.0)], [0, 0, 0, 0]);
+        assert_eq!([said(1000.0), said(199.0), said(3.7)], [0, 1, 0]);
+    }
+
+    #[test]
+    fn quantum_needs_a_real_start_and_a_falling_eta() {
+        let mut start = rule("event:quantum_start", "", "", "Start");
+        start.id = "start".into();
+        let mut end = rule("event:quantum_end", "below", "3", "Ende");
+        end.check_key = "quantum_eta".into();
+        let rules = [start, end];
+        let mut engine = AlertEngine::default();
+        let t = Instant::now();
+        let mut frame = |state: &str, eta: f64| {
+            let v = HashMap::from([
+                ("quantum_state".to_string(), json!(state)),
+                ("quantum_eta".to_string(), json!(eta)),
+            ]);
+            engine.evaluate(&rules, &v, t)
+        };
+        // Mitten im Flug verbunden: kein Start, das Ende aber schon.
+        assert!(frame("Quantumflug", 60.0).is_empty());
+        assert_eq!(frame("Quantumflug", 2.5), vec!["Ende"]);
+        frame("Bereit", 0.0);
+        // Kurzer Sprung, der schon unter der Grenze beginnt: beides still.
+        assert!(frame("Quantumflug", 2.0).is_empty());
+        assert!(frame("Quantumflug", 1.0).is_empty());
+        frame("Bereit", 0.0);
+        assert_eq!(frame("Quantumflug", 30.0), vec!["Start"]);
+        assert_eq!(frame("Quantumflug", 2.9), vec!["Ende"]);
     }
 
     #[test]

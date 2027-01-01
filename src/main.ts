@@ -8,6 +8,7 @@ interface AppConfig {
   game_port: number;
   passphrase: string;
   minimize_to_tray: boolean;
+  update_check: boolean;
 }
 
 interface BridgeStatus {
@@ -303,6 +304,33 @@ async function initAutostart() {
   box.checked = await invoke<boolean>("get_autostart");
 }
 
+const updateDialog = $<HTMLDialogElement>("update-dialog");
+
+// Still: ohne Internet oder neue Version bleibt alles, wie es ist.
+async function initUpdateCheck() {
+  const box = $<HTMLInputElement>("cfg-update-check");
+  box.checked = state.config!.update_check;
+  box.addEventListener("change", async () => {
+    try {
+      await invoke("set_update_check", { enabled: box.checked });
+      state.config!.update_check = box.checked;
+      $("footer-status").textContent = box.checked ? "Sucht beim Start nach neuen Versionen." : "Suche beim Start ausgeschaltet.";
+    } catch (err) {
+      box.checked = !box.checked;
+      $("footer-status").textContent = String(err);
+    }
+  });
+  if (!box.checked) return;
+  const version = await invoke<string | null>("find_update").catch(() => null);
+  if (!version) return;
+  const hint = $("update-hint");
+  hint.textContent = `Version ${version} verfügbar`;
+  hint.classList.remove("hidden");
+  $("update-title").textContent = `Version ${version} ist verfügbar`;
+  // Gehört zum Programmfenster: im Hintergrund unsichtbar, beim Öffnen steht es da.
+  updateDialog.showModal();
+}
+
 async function init() {
   initAutostart();
   const initial = await invoke<InitialState>("get_initial_state");
@@ -317,6 +345,7 @@ async function init() {
   renderSensorsList();
   renderLogs();
   initAlerts(initial.sensors);
+  initUpdateCheck();
 
   await listen<BridgeStatus>("bridge://status", (ev) => renderStatus(ev.payload));
   await listen<LogEntry>("bridge://log", (ev) => {
@@ -338,6 +367,31 @@ init().finally(() => invoke("app_ready"));
 
 getVersion().then((v) => {
   $("app-version").textContent = $("info-version").textContent = `v${v}`;
+});
+
+// Klick auf die Versionsnummer; das Ergebnis meldet die App in einem eigenen Fenster.
+async function checkUpdate(agreed: boolean) {
+  const button = $<HTMLButtonElement>("app-version");
+  const version = button.textContent;
+  button.disabled = true;
+  button.textContent = "Prüfe …";
+  try {
+    await invoke("check_update", { agreed });
+  } catch (e) {
+    $("footer-status").textContent = String(e);
+  } finally {
+    button.textContent = version;
+    button.disabled = false;
+  }
+}
+
+$("app-version").addEventListener("click", () => checkUpdate(false));
+// Nach „Später“ bleibt der Hinweis oben und öffnet die Meldung wieder.
+$("update-hint").addEventListener("click", () => updateDialog.showModal());
+$("btn-update-later").addEventListener("click", () => updateDialog.close());
+$("btn-update-now").addEventListener("click", () => {
+  updateDialog.close();
+  checkUpdate(true);
 });
 
 // Die Lizenztexte sind groß und werden erst beim Aufklappen geladen.

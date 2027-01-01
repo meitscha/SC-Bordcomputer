@@ -9,6 +9,8 @@ pub struct AppConfig {
     pub game_port: u16,
     pub passphrase: String,
     pub minimize_to_tray: bool,
+    /// Beim Start still nach einer neuen Version sehen.
+    pub update_check: bool,
 }
 
 impl Default for AppConfig {
@@ -18,6 +20,7 @@ impl Default for AppConfig {
             game_port: 2942,
             passphrase: String::new(),
             minimize_to_tray: true,
+            update_check: true,
         }
     }
 }
